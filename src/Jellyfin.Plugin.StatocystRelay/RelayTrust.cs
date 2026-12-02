@@ -62,10 +62,16 @@ public sealed class RelayTrustStartupFilter : IStartupFilter
 public sealed class RelayDiagnosticsController : ControllerBase
 {
     private readonly INetworkManager _network;
+    private readonly RelayServices _svc;
 
     /// <summary>Initializes a new instance of the <see cref="RelayDiagnosticsController"/> class.</summary>
     /// <param name="network">Jellyfin's network manager (its LAN/remote classifier).</param>
-    public RelayDiagnosticsController(INetworkManager network) => _network = network;
+    /// <param name="svc">Persistent security state.</param>
+    public RelayDiagnosticsController(INetworkManager network, RelayServices svc)
+    {
+        _network = network;
+        _svc = svc;
+    }
 
     /// <summary>
     /// Reports how Jellyfin's own pipeline classifies the caller. Only answers requests that carried the relay secret.
@@ -92,4 +98,48 @@ public sealed class RelayDiagnosticsController : ControllerBase
     [HttpGet("Status")]
     [Authorize(Policy = "RequiresElevation")]
     public IActionResult Status() => Ok(RelayStatus.Current);
+
+    /// <summary>Gets the current pairing code (administrators only).</summary>
+    /// <returns>The code and its state.</returns>
+    [HttpGet("Pairing/Code")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult GetCode() => Ok(CodeView());
+
+    /// <summary>Rotates the pairing code now (administrators only).</summary>
+    /// <returns>The new code.</returns>
+    [HttpPost("Pairing/Code")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult NewCode()
+    {
+        _svc.Codes.Rotate();
+        return Ok(CodeView());
+    }
+
+    /// <summary>Lists paired devices (administrators only).</summary>
+    /// <returns>Devices.</returns>
+    [HttpGet("Devices")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult Devices() => Ok(_svc.Devices.List().Select(d => new
+    {
+        id = d.Id,
+        name = d.Name,
+        spkiSha256 = d.SpkiSha256,
+        pairedAt = d.PairedAt,
+        lastSeen = d.LastSeen,
+        certNotAfter = d.CertNotAfter,
+        connections = _svc.Devices.LiveConnections(d.Id),
+    }));
+
+    /// <summary>Revokes a device now and closes its live connections (administrators only).</summary>
+    /// <param name="id">Device id.</param>
+    /// <returns>204, or 404.</returns>
+    [HttpDelete("Devices/{id}")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult Revoke(string id) => _svc.Devices.Revoke(id) ? NoContent() : NotFound();
+
+    private object CodeView()
+    {
+        var c = _svc.Codes.Current;
+        return new { code = c.Display, expiresAt = c.ExpiresAt, attemptsLeft = c.AttemptsLeft, generation = _svc.Codes.Generation };
+    }
 }

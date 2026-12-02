@@ -19,6 +19,7 @@ public sealed class CertStore
     private readonly ECDsa _key;
     private X509Certificate2? _leaf;
     private SslStreamCertificateContext? _ctx;
+    private List<byte[]> _chainDer = new();
 
     private CertStore(string dir, ECDsa key)
     {
@@ -31,6 +32,20 @@ public sealed class CertStore
     {
         get { lock (_gate) { return _ctx; } }
     }
+
+    /// <summary>Gets the DER certificates (leaf first) served on the pairing endpoint.</summary>
+    public IReadOnlyList<byte[]> ChainDer
+    {
+        get { lock (_gate) { return _chainDer.ToList(); } }
+    }
+
+    /// <summary>Exports the identity private key as PKCS#8 (for the BouncyCastle pairing TLS server).</summary>
+    /// <returns>PKCS#8 DER.</returns>
+    public byte[] ExportPkcs8() => _key.ExportPkcs8PrivateKey();
+
+    /// <summary>Returns the SHA-256 of the identity public key's SubjectPublicKeyInfo as raw bytes.</summary>
+    /// <returns>32 bytes.</returns>
+    public byte[] SpkiHash() => SHA256.HashData(_key.ExportSubjectPublicKeyInfo());
 
     /// <summary>Gets the leaf certificate's NotBefore.</summary>
     public DateTimeOffset? NotBefore
@@ -129,6 +144,7 @@ public sealed class CertStore
         {
             _leaf = loaded;
             _ctx = ctx;
+            _chainDer = certs.Select(c => c.RawData).ToList();
         }
 
         if (persist)
@@ -171,6 +187,7 @@ public sealed class CertStore
         {
             _leaf = loaded;
             _ctx = ctx;
+            _chainDer = new List<byte[]> { cert.RawData };
         }
     }
 }

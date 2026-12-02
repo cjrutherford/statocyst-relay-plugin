@@ -4,7 +4,9 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Jellyfin.Plugin.StatocystRelay.Devices;
 using Jellyfin.Plugin.StatocystRelay.Http;
+using Jellyfin.Plugin.StatocystRelay.Pairing;
 using Jellyfin.Plugin.StatocystRelay.Tunnel;
 using WebSocketStream = Jellyfin.Plugin.StatocystRelay.Tunnel.WebSocketStream;
 using MediaBrowser.Common.Configuration;
@@ -20,16 +22,19 @@ public sealed class RelayService : BackgroundService
     private readonly ILogger<RelayService> _log;
     private readonly IApplicationPaths _paths;
     private readonly IConfigurationManager _config;
+    private readonly RelayServices _svc;
 
     /// <summary>Initializes a new instance of the <see cref="RelayService"/> class.</summary>
     /// <param name="log">Logger.</param>
     /// <param name="paths">Application paths.</param>
     /// <param name="config">Jellyfin configuration manager.</param>
-    public RelayService(ILogger<RelayService> log, IApplicationPaths paths, IConfigurationManager config)
+    /// <param name="svc">Persistent security state.</param>
+    public RelayService(ILogger<RelayService> log, IApplicationPaths paths, IConfigurationManager config, RelayServices svc)
     {
         _log = log;
         _paths = paths;
         _config = config;
+        _svc = svc;
     }
 
     /// <inheritdoc />
@@ -66,8 +71,6 @@ public sealed class RelayService : BackgroundService
         }
     }
 
-    private CertStore? _store;
-
     private async Task RunOnceAsync(CancellationToken ct)
     {
         var cfg = Plugin.Instance?.Configuration ?? new Configuration.PluginConfiguration();
@@ -88,7 +91,7 @@ public sealed class RelayService : BackgroundService
         }
 
         // 2. Certificate: identity key + control-plane issued chain (or a dev self-signed cert without a control plane).
-        var store = _store ??= CertStore.Open(Path.Combine(_paths.DataPath, "statocyst-relay"));
+        var store = _svc.Store;
         if (string.IsNullOrEmpty(cfg.ControlPlaneUrl))
         {
             store.InstallSelfSigned(host);
@@ -230,18 +233,21 @@ public sealed class RelayService : BackgroundService
         {
             using var hs = CancellationTokenSource.CreateLinkedTokenSource(ct);
             hs.CancelAfter(TimeSpan.FromSeconds(10));
-            await using var ssl = new SslStream(s, leaveInnerStreamOpen: false);
-            await ssl.AuthenticateAsServerAsync(
-                new SslServerAuthenticationOptions
-                {
-                    ServerCertificateContext = store.Context,
-                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                    ApplicationProtocols = new List<SslApplicationProtocol> { SslApplicationProtocol.Http11 },
-                    ClientCertificateRequired = false, // S1: mTLS not required yet
-                },
-                hs.Token).ConfigureAwait(false);
-            await fwd.ServeAsync(ssl, clientIp, ct).ConfigureAwait(false);
-            await s.CloseWriteAsync().ConfigureAwait(false);
+            var (hello, consumed) = await AlpnPeek.PeekAsync(s, hs.Token).ConfigureAwait(false);
+            if (hello.Status != AlpnPeek.Status.Ok)
+            {
+                await s.ResetAsync("bad-hello").ConfigureAwait(false);
+                return;
+            }
+
+            var io = new PrefixedStream(s, consumed);
+            if (hello.Alpn.Contains(AlpnPeek.PairProtocol))
+            {
+                await HandlePairingAsync(s, io, store, ct).ConfigureAwait(false);
+                return;
+            }
+
+            await HandleDeviceAsync(s, io, store, fwd, clientIp, hs, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -254,6 +260,103 @@ public sealed class RelayService : BackgroundService
             {
             }
         }
+    }
+
+    /// <summary>mTLS path: only a certificate issued by the device CA, not revoked, gets any HTTP forwarded.</summary>
+    private async Task HandleDeviceAsync(TunnelStream s, Stream io, CertStore store, HttpForwarder fwd, string clientIp, CancellationTokenSource handshakeCts, CancellationToken ct)
+    {
+        DeviceRecord? device = null;
+        await using var ssl = new SslStream(io, leaveInnerStreamOpen: false);
+        await ssl.AuthenticateAsServerAsync(
+            new SslServerAuthenticationOptions
+            {
+                ServerCertificateContext = store.Context,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                ApplicationProtocols = new List<SslApplicationProtocol> { SslApplicationProtocol.Http11 },
+                ClientCertificateRequired = true,
+                RemoteCertificateValidationCallback = (_, cert, _, _) =>
+                {
+                    if (cert is null)
+                    {
+                        return false;
+                    }
+
+                    var leaf = cert as X509Certificate2 ?? new X509Certificate2(cert);
+                    if (!_svc.Ca.ValidateChain(leaf))
+                    {
+                        return false;
+                    }
+
+                    device = _svc.Devices.FindActive(Convert.ToHexString(DeviceCa.SpkiHash(leaf.PublicKey)).ToLowerInvariant());
+                    return device is not null;
+                },
+            },
+            handshakeCts.Token).ConfigureAwait(false);
+
+        if (device is null)
+        {
+            await s.ResetAsync("no-device").ConfigureAwait(false);
+            return;
+        }
+
+        using var live = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var reg = _svc.Devices.Register(device.Id, live);
+        if (_svc.Devices.FindActive(device.SpkiSha256) is null)
+        {
+            await s.ResetAsync("revoked").ConfigureAwait(false);
+            return;
+        }
+
+        _svc.Devices.Touch(device.Id);
+        using var onRevoke = live.Token.Register(() =>
+        {
+            try
+            {
+                _ = s.ResetAsync("revoked");
+                ssl.Dispose();
+            }
+            catch (Exception)
+            {
+            }
+        });
+        await fwd.ServeAsync(ssl, clientIp, live.Token).ConfigureAwait(false);
+        await s.CloseWriteAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Pairing path (ALPN statocyst-pair/1): BouncyCastle TLS 1.3 with channel binding, then CPace and CSR enrolment.</summary>
+    private async Task HandlePairingAsync(TunnelStream s, Stream io, CertStore store, CancellationToken ct)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(30));
+        using var kill = cts.Token.Register(() => _ = s.ResetAsync("pairing-timeout"));
+        var chain = store.ChainDer;
+        if (chain.Count == 0)
+        {
+            await s.ResetAsync("no-certificate").ConfigureAwait(false);
+            return;
+        }
+
+        var outcome = await Task.Run(async () =>
+        {
+            var conn = PairingTls.Accept(io, chain, store.ExportPkcs8());
+            try
+            {
+                var session = new PairingSession(_svc.Codes, _svc.Ca, _svc.Devices, store.SpkiHash());
+                return await session.RunAsync(conn.Protocol.Stream, conn.Exporter, cts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                try
+                {
+                    conn.Protocol.Close();
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }).ConfigureAwait(false);
+        _log.LogInformation("pairing session ended: {Outcome}", outcome);
+        await s.CloseWriteAsync().ConfigureAwait(false);
     }
 
     private void AddKnownProxy(string address)

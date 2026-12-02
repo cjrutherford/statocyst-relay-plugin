@@ -1,0 +1,32 @@
+using Jellyfin.Plugin.StatocystRelay.Devices;
+using Jellyfin.Plugin.StatocystRelay.Pairing;
+using MediaBrowser.Common.Configuration;
+
+namespace Jellyfin.Plugin.StatocystRelay;
+
+/// <summary>Singleton holding the plugin's persistent security state (identity key, device CA, devices, pairing code).</summary>
+public sealed class RelayServices
+{
+    /// <summary>Initializes a new instance of the <see cref="RelayServices"/> class.</summary>
+    /// <param name="paths">Jellyfin application paths.</param>
+    public RelayServices(IApplicationPaths paths)
+    {
+        var dir = Path.Combine(paths.DataPath, "statocyst-relay");
+        Store = CertStore.Open(dir);
+        Ca = DeviceCa.Open(dir);
+        Devices = DeviceRegistry.Open(dir);
+        Codes = new PairingCodeManager();
+    }
+
+    /// <summary>Gets the identity key and certificate store.</summary>
+    public CertStore Store { get; }
+
+    /// <summary>Gets the device CA.</summary>
+    public DeviceCa Ca { get; }
+
+    /// <summary>Gets the device registry.</summary>
+    public DeviceRegistry Devices { get; }
+
+    /// <summary>Gets the pairing code manager.</summary>
+    public PairingCodeManager Codes { get; }
+}

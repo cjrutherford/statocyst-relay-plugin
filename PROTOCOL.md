@@ -1,0 +1,77 @@
+# Statocyst Relay: device pairing and mTLS protocol (v1)
+
+Implemented by `Pairing/` and `Devices/` in this plugin. Reference client: `statocyst-relay/spikes/p1/client.mjs` (Node). Test vectors for the
+CPace layer: `tests/Jellyfin.Plugin.StatocystRelay.Tests/vectors/vectors.json` (draft-irtf-cfrg-cpace-20 Appendix B.1 plus Statocyst cases).
+
+## 1. Transport
+
+The app opens TCP to `<id>.tunnel.<domain>:443` and starts TLS with SNI `<id>.tunnel.<domain>`. The plugin looks at the ClientHello ALPN list:
+
+| ALPN offered | Endpoint |
+| --- | --- |
+| contains `statocyst-pair/1` | pairing endpoint (this document). TLS 1.3 only, server-auth only (no client certificate). |
+| anything else, or none | mTLS endpoint: a client certificate issued by this plugin's device CA is required before any HTTP is forwarded. |
+
+Pairing TLS rules for the app: TLS 1.3 only (offer nothing lower); verify the server certificate chain and hostname with the system/public roots
+as usual (it is the ACME certificate); offer ALPN exactly `statocyst-pair/1`; on any failure abort without retrying with another ALPN.
+
+**Channel binding** `cb` = RFC 9266 `tls-exporter` = TLS exporter with label `EXPORTER-Channel-Binding`, empty context, length 32
+(Node: `socket.exportKeyingMaterial(32, 'EXPORTER-Channel-Binding', Buffer.alloc(0))`; Android: Conscrypt `exportKeyingMaterial`; iOS:
+Network.framework `sec_protocol_metadata_create_secret`). Both ends compute it from their own TLS session; a MITM terminating TLS itself gets a different value and the exchange fails.
+
+## 2. Pairing code
+
+Shown as `XXXX-XXXXXX` (10 characters, Crockford base32 alphabet `0123456789ABCDEFGHJKMNPQRSTVWXYZ`). The app normalises input: upper-case, drop `-` and spaces,
+map `O`->`0`, `I` and `L`->`1`; anything else outside the alphabet is invalid. `lookup` = first 4 characters, `secret` = last 6 (ASCII).
+Single use, valid 10 minutes, 5 attempts (counted when message 1 arrives); the code is replaced when consumed, locked, expired or on request.
+
+- `PRS` = the 6 secret characters, ASCII bytes.
+- `sid` = first 16 bytes of `SHA-256("statocyst-relay/pair/sid/v1" || lookup)` (lookup as 4 ASCII bytes).
+- `CI` = `lv_cat("statocyst-relay/pair/v1", cb)`; `lv_cat` = each part prefixed with its length as LEB128 (draft `prepend_len`), concatenated.
+- Suite CPace-X25519-SHA512 (draft-20), initiator/responder transcript. `ADa` = SHA-256 of the device public key SPKI (32 bytes, DER SubjectPublicKeyInfo of the P-256 key
+  the app will request a certificate for). `ADb` = SHA-256 of the plugin identity key SPKI (32 bytes; **this is the pin**).
+- `ISK`, `mac_key = SHA-512("CPaceMac" || sid || ISK)`, `Ta = HMAC-SHA256(mac_key, lv_cat(Ya, ADa))`, `Tb = HMAC-SHA256(mac_key, lv_cat(Yb, ADb))`.
+- Abort if an X25519 output is all zero.
+
+## 3. Messages (inside the TLS application data)
+
+Every message is `u32 big-endian length | payload`. `payload[0]` is the message type. Limits: length 1..256 for messages 1 to 4, 1..16384 for 5 to 7; anything else closes the connection.
+
+| # | Dir | Payload | Notes |
+| --- | --- | --- | --- |
+| 1 | app -> plugin | `01 \| Ya(32) \| ADa(32)` = 65 bytes | The attempt is spent on receipt. |
+| 2 | plugin -> app | `02 \| Yb(32) \| ADb(32) \| Tb(32)` = 97 bytes | App: if it already holds a pin, abort when `ADb` differs. Verify `Tb`; **if it does not verify, close the connection and do not send message 3.** |
+| 3 | app -> plugin | `03 \| Ta(32)` = 33 bytes | |
+| 4 | plugin -> app | `04 \| status` = 2 bytes | status: `0` ok, `1` confirmation failed, `2` code refused (locked, consumed, expired or lost a race), `3` protocol error. Message 4 with status `2` or `3` may also arrive instead of message 2. After status `0` the app stores `ADb` as the plugin pin. |
+| 5 | app -> plugin | `05 \| JSON` | `{"name": "<1..64 chars>", "csr": "<base64 DER PKCS#10>"}` |
+| 6 | plugin -> app | `06 \| JSON` | success, see below; the plugin then closes. |
+| 7 | plugin -> app | `07 \| JSON` | `{"code": "<error>", "message": "<text>"}`; the plugin then closes. |
+
+The code is consumed when message 3 verifies (before message 5), so a failed enrolment needs a new code.
+
+CSR rules: PKCS#10 DER, public key ECDSA P-256 (namedCurve prime256v1), signature ecdsa-with-SHA256 (valid proof of possession), subject and requested extensions are ignored.
+The plugin requires `SHA-256(SPKI of the CSR key) == ADa` that CPace authenticated.
+
+Message 6 JSON: `{"deviceId": "<32 hex>", "deviceCert": "<base64 DER>", "deviceCaCert": "<base64 DER>", "pluginSpkiSha256": "<64 hex, == ADb>", "notAfter": "<ISO 8601>"}`.
+The app stores the device private key, `deviceCert`, `deviceCaCert` (informational; it is **not** a trust root for the server), and the pin.
+
+Message 7 error codes: `bad_request` (not message 5 or malformed JSON/name), `csr_invalid` (unparseable or bad signature), `csr_key_unsupported` (not P-256), `csr_key_mismatch` (CSR key differs from the CPace device identity).
+
+The plugin closes the stream after message 4 (status != 0), 6 or 7, or after 30 seconds in total.
+
+## 4. Device certificate
+
+Issued by the plugin's device CA (ECDSA P-256, created on first run): serial 128-bit random, validity 1 year (notBefore 5 minutes in the past), subject `CN=<deviceId>`, no SAN,
+keyUsage digitalSignature, EKU clientAuth, basicConstraints CA:FALSE. Renewal (later phase) is a repeat of the pairing CSR flow over the mTLS channel.
+
+## 5. After pairing: mTLS
+
+Connect with any ALPN other than `statocyst-pair/1` (use `http/1.1`), present the device certificate, and verify the server:
+the chain/hostname as usual **and** `SHA-256(SPKI of the leaf certificate) == pluginSpkiSha256` (the pin; it survives certificate renewal because the plugin keeps its identity key).
+A TLS 1.3 client completes its handshake before the server has judged its certificate, so a rejected or revoked certificate shows up as a TLS alert / connection reset on the first read, never as an HTTP response.
+Revoking a device in the plugin closes its live connections immediately.
+
+## 6. Admin API (Jellyfin admin token, `X-Emby-Token`)
+
+- `GET /StatocystRelay/Pairing/Code` -> `{"code":"K7QD-M2X9PW","expiresAt":"...","attemptsLeft":5,"generation":1}`; `POST` same path rotates the code.
+- `GET /StatocystRelay/Devices` -> `[{"id","name","spkiSha256","pairedAt","lastSeen","certNotAfter","connections"}]`; `DELETE /StatocystRelay/Devices/{id}` -> 204 / 404.

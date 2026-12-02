@@ -7,6 +7,19 @@
     <div id="RelayStatusBox" style="margin-bottom:1em"><strong>Status:</strong> <span id="RelayState">...</span>
       <div id="RelayError" style="color:#e55;font-weight:bold;margin-top:.5em"></div>
       <div id="RelayDetail" style="opacity:.8;margin-top:.5em"></div></div>
+    <div id="RelayPairing" style="margin:1em 0;padding:1em;border:1px solid rgba(128,128,128,.4);border-radius:6px">
+      <h2 class="sectionTitle">Pair a device</h2>
+      <div>Enter this code in Statocyst. It works once and expires in 10 minutes.</div>
+      <div id="PairCode" style="font-size:2em;letter-spacing:.1em;font-family:monospace;margin:.4em 0">----------</div>
+      <div id="PairMeta" style="opacity:.8"></div>
+      <button is="emby-button" type="button" id="NewCodeButton" class="raised"><span>New code</span></button>
+    </div>
+    <div id="RelayDevices" style="margin:1em 0">
+      <h2 class="sectionTitle">Paired devices</h2>
+      <table style="width:100%"><thead><tr><th align="left">Name</th><th align="left">Paired</th><th align="left">Last seen</th><th></th></tr></thead>
+        <tbody id="DeviceRows"></tbody></table>
+      <div id="NoDevices" style="opacity:.7">No devices paired.</div>
+    </div>
     <form id="StatocystRelayConfigForm">
       <h2 class="sectionTitle">Statocyst Relay</h2>
       <div class="inputContainer"><label class="inputLabel" for="BrokerUrl">Broker URL</label>
@@ -34,8 +47,35 @@
           page.querySelector('#RelayDetail').textContent = [st.host, st.selfTest, st.certNotAfter ? 'cert until ' + st.certNotAfter : '', st.spki ? 'key pin ' + st.spki : ''].filter(Boolean).join(' | ');
         });
       }
+      function refreshPairing() {
+        ApiClient.getJSON(ApiClient.getUrl('StatocystRelay/Pairing/Code')).then(function (c) {
+          page.querySelector('#PairCode').textContent = c.code;
+          page.querySelector('#PairMeta').textContent = 'expires ' + new Date(c.expiresAt).toLocaleTimeString() + ', ' + c.attemptsLeft + ' attempts left';
+        });
+        ApiClient.getJSON(ApiClient.getUrl('StatocystRelay/Devices')).then(function (list) {
+          var body = page.querySelector('#DeviceRows');
+          body.innerHTML = '';
+          page.querySelector('#NoDevices').style.display = list.length ? 'none' : '';
+          list.forEach(function (d) {
+            var tr = document.createElement('tr');
+            [d.name, new Date(d.pairedAt).toLocaleString(), d.lastSeen ? new Date(d.lastSeen).toLocaleString() : 'never'].forEach(function (t) {
+              var td = document.createElement('td'); td.textContent = t; tr.appendChild(td);
+            });
+            var td = document.createElement('td');
+            var b = document.createElement('button'); b.type = 'button'; b.className = 'raised'; b.textContent = 'Revoke';
+            b.addEventListener('click', function () {
+              if (!confirm('Revoke ' + d.name + '? It is disconnected immediately.')) { return; }
+              ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('StatocystRelay/Devices/' + encodeURIComponent(d.id)) }).then(refreshPairing);
+            });
+            td.appendChild(b); tr.appendChild(td); body.appendChild(tr);
+          });
+        });
+      }
+      page.querySelector('#NewCodeButton').addEventListener('click', function () {
+        ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('StatocystRelay/Pairing/Code') }).then(refreshPairing);
+      });
       page.addEventListener('pageshow', function () {
-        refreshStatus(); setInterval(refreshStatus, 5000);
+        refreshStatus(); refreshPairing(); setInterval(refreshStatus, 5000); setInterval(refreshPairing, 5000);
         ApiClient.getPluginConfiguration(pluginId).then(function (c) {
           fields.forEach(function (f) { page.querySelector('#' + f).value = c[f] || ''; });
         });

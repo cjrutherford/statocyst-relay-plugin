@@ -24,6 +24,8 @@
   <ItemGroup>
     <PackageReference Include="Jellyfin.Controller" Version="$(JellyfinVersion)" PrivateAssets="All" />
     <PackageReference Include="Jellyfin.Model" Version="$(JellyfinVersion)" PrivateAssets="All" />
+    <!-- RFC 9266 tls-exporter is not available from SslStream; the pairing endpoint uses BouncyCastle TLS. Shipped next to the plugin dll. -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.5.1" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,5 +35,13 @@
       <_Parameter1>Jellyfin.Plugin.StatocystRelay.Tests</_Parameter1>
     </AssemblyAttribute>
   </ItemGroup>
+
+  <!-- CopyLocalLockFileAssemblies is off (Jellyfin's own assemblies must not ship), so copy just BouncyCastle by hand. -->
+  <Target Name="CopyBouncyCastle" AfterTargets="Build">
+    <ItemGroup>
+      <BcDll Include="@(ReferencePath)" Condition="'%(Filename)' == 'BouncyCastle.Cryptography'" />
+    </ItemGroup>
+    <Copy SourceFiles="@(BcDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>
