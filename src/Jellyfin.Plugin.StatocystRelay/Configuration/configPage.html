@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Statocyst Relay</title></head>
+<body>
+<div id="StatocystRelayConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+  <div data-role="content"><div class="content-primary">
+    <div id="RelayStatusBox" style="margin-bottom:1em"><strong>Status:</strong> <span id="RelayState">...</span>
+      <div id="RelayError" style="color:#e55;font-weight:bold;margin-top:.5em"></div>
+      <div id="RelayDetail" style="opacity:.8;margin-top:.5em"></div></div>
+    <form id="StatocystRelayConfigForm">
+      <h2 class="sectionTitle">Statocyst Relay</h2>
+      <div class="inputContainer"><label class="inputLabel" for="BrokerUrl">Broker URL</label>
+        <input id="BrokerUrl" type="text" is="emby-input" /></div>
+      <div class="inputContainer"><label class="inputLabel" for="ConnectorToken">Connector token</label>
+        <input id="ConnectorToken" type="password" is="emby-input" /></div>
+      <div class="inputContainer"><label class="inputLabel" for="ControlPlaneUrl">Control plane URL</label>
+        <input id="ControlPlaneUrl" type="text" is="emby-input" /></div>
+      <div class="inputContainer"><label class="inputLabel" for="TunnelId">Tunnel id</label>
+        <input id="TunnelId" type="text" is="emby-input" /></div>
+      <div class="inputContainer"><label class="inputLabel" for="JellyfinUrl">Jellyfin local URL</label>
+        <input id="JellyfinUrl" type="text" is="emby-input" /></div>
+      <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+    </form>
+  </div></div>
+  <script type="text/javascript">
+    (function () {
+      var pluginId = 'b7c1a1f2-6d0e-4c4e-9a53-2f4f0c6f7a11';
+      var fields = ['BrokerUrl', 'ConnectorToken', 'ControlPlaneUrl', 'TunnelId', 'JellyfinUrl'];
+      var page = document.querySelector('#StatocystRelayConfigPage');
+      function refreshStatus() {
+        ApiClient.getJSON(ApiClient.getUrl('StatocystRelay/Status')).then(function (st) {
+          page.querySelector('#RelayState').textContent = st.state;
+          page.querySelector('#RelayError').textContent = st.error || '';
+          page.querySelector('#RelayDetail').textContent = [st.host, st.selfTest, st.certNotAfter ? 'cert until ' + st.certNotAfter : '', st.spki ? 'key pin ' + st.spki : ''].filter(Boolean).join(' | ');
+        });
+      }
+      page.addEventListener('pageshow', function () {
+        refreshStatus(); setInterval(refreshStatus, 5000);
+        ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+          fields.forEach(function (f) { page.querySelector('#' + f).value = c[f] || ''; });
+        });
+      });
+      page.querySelector('form').addEventListener('submit', function (e) {
+        e.preventDefault();
+        ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+          fields.forEach(function (f) { c[f] = page.querySelector('#' + f).value; });
+          ApiClient.updatePluginConfiguration(pluginId, c).then(Dashboard.processPluginConfigurationUpdateResult);
+        });
+      });
+    })();
+  </script>
+</div>
+</body>
+</html>
