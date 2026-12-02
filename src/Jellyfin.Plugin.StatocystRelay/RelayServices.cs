@@ -11,12 +11,15 @@ public sealed class RelayServices
     /// <param name="paths">Jellyfin application paths.</param>
     public RelayServices(IApplicationPaths paths)
     {
-        var dir = Path.Combine(paths.DataPath, "statocyst-relay");
+        var dir = Dir = Path.Combine(paths.DataPath, "statocyst-relay");
         Store = CertStore.Open(dir);
         Ca = DeviceCa.Open(dir);
         Devices = DeviceRegistry.Open(dir);
         Codes = new PairingCodeManager();
     }
+
+    /// <summary>Gets the plugin data directory (identity key, connector identity, device CA, devices).</summary>
+    public string Dir { get; }
 
     /// <summary>Gets the identity key and certificate store.</summary>
     public CertStore Store { get; }

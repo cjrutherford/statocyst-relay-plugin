@@ -4,58 +4,187 @@
 <body>
 <div id="StatocystRelayConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
   <div data-role="content"><div class="content-primary">
-    <div id="RelayStatusBox" style="margin-bottom:1em"><strong>Status:</strong> <span id="RelayState">...</span>
-      <div id="RelayError" style="color:#e55;font-weight:bold;margin-top:.5em"></div>
-      <div id="RelayDetail" style="opacity:.8;margin-top:.5em"></div></div>
-    <div id="RelayPairing" style="margin:1em 0;padding:1em;border:1px solid rgba(128,128,128,.4);border-radius:6px">
-      <h2 class="sectionTitle">Pair a device</h2>
-      <div>Enter this code in Statocyst. It works once and expires in 10 minutes.</div>
-      <div id="PairCode" style="font-size:2em;letter-spacing:.1em;font-family:monospace;margin:.4em 0">----------</div>
-      <div id="PairMeta" style="opacity:.8"></div>
-      <button is="emby-button" type="button" id="NewCodeButton" class="raised"><span>New code</span></button>
-    </div>
-    <div id="RelayDevices" style="margin:1em 0">
-      <h2 class="sectionTitle">Paired devices</h2>
-      <table style="width:100%"><thead><tr><th align="left">Name</th><th align="left">Paired</th><th align="left">Last seen</th><th></th></tr></thead>
-        <tbody id="DeviceRows"></tbody></table>
-      <div id="NoDevices" style="opacity:.7">No devices paired.</div>
-    </div>
-    <form id="StatocystRelayConfigForm">
+    <div class="verticalSection">
       <h2 class="sectionTitle">Statocyst Relay</h2>
-      <div class="inputContainer"><label class="inputLabel" for="BrokerUrl">Broker URL</label>
-        <input id="BrokerUrl" type="text" is="emby-input" /></div>
-      <div class="inputContainer"><label class="inputLabel" for="ConnectorToken">Connector token</label>
-        <input id="ConnectorToken" type="password" is="emby-input" /></div>
-      <div class="inputContainer"><label class="inputLabel" for="ControlPlaneUrl">Control plane URL</label>
-        <input id="ControlPlaneUrl" type="text" is="emby-input" /></div>
-      <div class="inputContainer"><label class="inputLabel" for="TunnelId">Tunnel id</label>
-        <input id="TunnelId" type="text" is="emby-input" /></div>
-      <div class="inputContainer"><label class="inputLabel" for="JellyfinUrl">Jellyfin local URL</label>
-        <input id="JellyfinUrl" type="text" is="emby-input" /></div>
-      <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
-    </form>
+      <p class="fieldDescription">Reach this server from the Statocyst app without opening a port. Traffic stays end-to-end encrypted between the app and this server.</p>
+      <label class="checkboxContainer">
+        <input is="emby-checkbox" type="checkbox" id="RelayEnabled" aria-describedby="RelayEnabledHelp" />
+        <span>Relay enabled</span>
+      </label>
+      <div id="RelayEnabledHelp" class="fieldDescription">Turning this off disconnects the tunnel and stops contacting Statocyst Relay. Status stays visible.</div>
+    </div>
+
+    <div id="RelayError" role="alert" class="verticalSection" hidden style="border-left:4px solid #e55;padding:.5em 1em"></div>
+    <div id="RelayQuota" role="status" class="verticalSection" hidden style="border-left:4px solid #e8a317;padding:.5em 1em"></div>
+
+    <!-- Unlinked -->
+    <section id="PanelUnlinked" class="verticalSection" aria-labelledby="UnlinkedTitle" hidden>
+      <h3 id="UnlinkedTitle" class="sectionTitle">Link this server to your Statocyst account</h3>
+      <div class="fieldDescription">Your link code</div>
+      <div id="LinkCode" style="font-size:3em;letter-spacing:.12em;font-family:monospace;margin:.2em 0" aria-label="Link code">----&#8209;----</div>
+      <div id="LinkExpiry" class="fieldDescription"></div>
+      <button is="emby-button" type="button" id="NewLinkCodeButton" class="raised"><span>New link code</span></button>
+      <div id="LinkCodeError" role="alert" style="color:#e55;margin-top:.5em" hidden></div>
+      <ol style="margin-top:1.5em;line-height:1.8">
+        <li>Open <a id="DashboardServersLink" is="emby-linkbutton" class="button-link" href="#" target="_blank" rel="noopener noreferrer"></a> and sign in.</li>
+        <li>Choose <strong>Add server</strong> and enter the link code above.</li>
+        <li>This page updates by itself once the server is linked.</li>
+      </ol>
+    </section>
+
+    <!-- Linked, not entitled -->
+    <section id="PanelNotEntitled" class="verticalSection" aria-labelledby="NotEntitledTitle" hidden>
+      <h3 id="NotEntitledTitle" class="sectionTitle">Remote access is not active</h3>
+      <p id="NotEntitledReason"></p>
+      <p><a id="BillingLink" is="emby-linkbutton" class="button-link" href="#" target="_blank" rel="noopener noreferrer">Open billing</a></p>
+    </section>
+
+    <!-- Linked and entitled -->
+    <section id="PanelLinked" class="verticalSection" aria-labelledby="LinkedTitle" hidden>
+      <h3 id="LinkedTitle" class="sectionTitle">Connection</h3>
+      <dl id="LinkedFacts" style="display:grid;grid-template-columns:max-content 1fr;gap:.4em 1.5em;margin:0">
+        <dt>Address</dt><dd id="FactHost" style="margin:0;font-family:monospace"></dd>
+        <dt>Tunnel</dt><dd id="FactTunnel" style="margin:0"></dd>
+        <dt>Account</dt><dd id="FactAccount" style="margin:0"></dd>
+        <dt>Subscription</dt><dd id="FactUntil" style="margin:0"></dd>
+        <dt>Transfer this month</dt>
+        <dd style="margin:0"><span id="FactUsage"></span><br />
+          <progress id="UsageBar" value="0" max="100" style="width:16em" aria-label="Transfer used this month"></progress></dd>
+      </dl>
+    </section>
+
+    <section id="PanelDisabled" class="verticalSection" hidden>
+      <p>The relay is turned off. Switch it on above to connect again.</p>
+    </section>
+    <section id="PanelWorking" class="verticalSection" hidden>
+      <p id="WorkingText">Contacting Statocyst Relay...</p>
+    </section>
+
+    <!-- Device pairing: only while entitled and online -->
+    <div id="RelayPairingArea" hidden>
+      <section class="verticalSection" aria-labelledby="PairTitle">
+        <h3 id="PairTitle" class="sectionTitle">Pair a device</h3>
+        <div class="fieldDescription">Enter this code in Statocyst. It works once and expires in 10 minutes.</div>
+        <div id="PairCode" style="font-size:2em;letter-spacing:.1em;font-family:monospace;margin:.4em 0" aria-label="Device pairing code">----------</div>
+        <div id="PairMeta" class="fieldDescription"></div>
+        <button is="emby-button" type="button" id="NewCodeButton" class="raised"><span>New code</span></button>
+      </section>
+      <section class="verticalSection" aria-labelledby="DevicesTitle">
+        <h3 id="DevicesTitle" class="sectionTitle">Paired devices</h3>
+        <table style="width:100%"><thead><tr><th align="left" scope="col">Name</th><th align="left" scope="col">Paired</th><th align="left" scope="col">Last seen</th><th scope="col"><span class="visually-hidden" style="position:absolute;left:-9999px">Actions</span></th></tr></thead>
+          <tbody id="DeviceRows"></tbody></table>
+        <div id="NoDevices" class="fieldDescription">No devices paired.</div>
+      </section>
+    </div>
+
+    <details id="RelayAdvanced" class="verticalSection">
+      <summary>Advanced</summary>
+      <form id="RelayAdvancedForm" style="margin-top:1em">
+        <p class="fieldDescription">Leave empty to use the defaults. Addresses must be https, except localhost and development hosts.</p>
+        <div class="inputContainer"><label class="inputLabel inputLabelUnfocused" for="ControlPlaneUrl">Control plane URL</label>
+          <input id="ControlPlaneUrl" type="url" is="emby-input" placeholder="https://api.example.com" /></div>
+        <div class="inputContainer"><label class="inputLabel inputLabelUnfocused" for="DashboardUrl">Dashboard URL</label>
+          <input id="DashboardUrl" type="url" is="emby-input" placeholder="https://example.com" /></div>
+        <div id="AdvancedError" role="alert" style="color:#e55;margin-bottom:.5em" hidden></div>
+        <button is="emby-button" type="submit" class="raised button-submit"><span>Save</span></button>
+      </form>
+    </details>
   </div></div>
   <script type="text/javascript">
     (function () {
       var pluginId = 'b7c1a1f2-6d0e-4c4e-9a53-2f4f0c6f7a11';
-      var fields = ['BrokerUrl', 'ConnectorToken', 'ControlPlaneUrl', 'TunnelId', 'JellyfinUrl'];
       var page = document.querySelector('#StatocystRelayConfigPage');
+      var $ = function (s) { return page.querySelector(s); };
+      var timers = [];
+      var lastStatus = null;
+      var enabledBusy = false;
+
+      var REASONS = {
+        no_subscription: 'This account has no active subscription.',
+        canceled: 'The subscription was canceled and its paid period has ended.',
+        past_due_grace_expired: 'The last payment failed and the grace period has ended.',
+        inactive: 'The subscription is not active.',
+        unlinked: 'This server was unlinked from the account.',
+        unknown_token: 'This server is no longer known to Statocyst Relay.'
+      };
+
+      function show(el, on) { el.hidden = !on; }
+      function safeHref(a, url) { if (/^https?:\/\//i.test(url || '')) { a.href = url; } else { a.removeAttribute('href'); } }
+      function gb(n) { return (n / 1073741824).toFixed(n >= 10737418240 ? 0 : 1) + ' GB'; }
+      function pad(n) { return n < 10 ? '0' + n : '' + n; }
+
+      function renderCountdown() {
+        var st = lastStatus, el = $('#LinkExpiry');
+        if (!st || !st.linkCodeExpiresAt) { el.textContent = ''; return; }
+        var left = Math.floor((new Date(st.linkCodeExpiresAt).getTime() - Date.now()) / 1000);
+        el.textContent = left > 0 ? 'Expires in ' + Math.floor(left / 60) + ':' + pad(left % 60) : 'This code has expired. A new one is being created.';
+      }
+
+      function render(st) {
+        lastStatus = st;
+        if (!enabledBusy) { $('#RelayEnabled').checked = !!st.enabled; }
+        var err = $('#RelayError');
+        err.textContent = st.error ? 'Last error: ' + st.error + (st.errorAt ? ' (' + new Date(st.errorAt).toLocaleTimeString() + ')' : '') : '';
+        show(err, !!st.error);
+        var q = $('#RelayQuota');
+        q.textContent = st.quotaWarning || '';
+        show(q, !!st.quotaWarning);
+
+        var disabled = !st.enabled || st.state === 'disabled';
+        var unlinked = !disabled && st.state === 'unlinked' && !st.linked;
+        var notEntitled = !disabled && st.linked && !st.entitled;
+        var linked = !disabled && st.linked && st.entitled;
+        var working = !disabled && !unlinked && !notEntitled && !linked;
+        show($('#PanelDisabled'), disabled);
+        show($('#PanelUnlinked'), unlinked);
+        show($('#PanelNotEntitled'), notEntitled);
+        show($('#PanelLinked'), linked);
+        show($('#PanelWorking'), working);
+
+        if (unlinked) {
+          $('#LinkCode').textContent = st.linkCode || '----‑----';
+          var servers = (st.dashboardUrl || '') + '/servers';
+          var a = $('#DashboardServersLink');
+          a.textContent = servers; safeHref(a, servers);
+          renderCountdown();
+        }
+        if (notEntitled) {
+          $('#NotEntitledReason').textContent = REASONS[st.entitlementReason] || ('Reason: ' + (st.entitlementReason || 'unknown') + '.');
+          safeHref($('#BillingLink'), st.billingUrl);
+        }
+        if (working) {
+          $('#WorkingText').textContent = st.state === 'registering' ? 'Registering this server with Statocyst Relay...' : 'Working on it (' + st.state + ')...';
+        }
+        if (linked) {
+          $('#FactHost').textContent = st.host || '';
+          var tunnel = { online: 'Online', connecting: 'Connecting...', reconnecting: 'Reconnecting...', 'requesting-certificate': 'Requesting certificate...', error: 'Offline' }[st.state] || (st.tunnelOnline ? 'Online' : 'Offline');
+          $('#FactTunnel').textContent = st.tunnelOnline ? 'Online' : tunnel;
+          $('#FactAccount').textContent = st.accountEmail || '';
+          $('#FactUntil').textContent = st.until ? 'Active until ' + new Date(st.until).toLocaleDateString() : 'Active';
+          var used = (st.bytesIn || 0) + (st.bytesOut || 0), lim = st.monthlyBytesLimit || 0;
+          $('#FactUsage').textContent = gb(used) + (lim ? ' of ' + gb(lim) : '') + (st.usageMonth ? ' (' + st.usageMonth + ')' : '');
+          var bar = $('#UsageBar'); bar.max = lim || 1; bar.value = Math.min(used, lim || 1);
+        }
+        var pairing = linked && st.tunnelOnline;
+        show($('#RelayPairingArea'), pairing);
+        if (pairing) { refreshPairing(); }
+      }
+
       function refreshStatus() {
-        ApiClient.getJSON(ApiClient.getUrl('StatocystRelay/Status')).then(function (st) {
-          page.querySelector('#RelayState').textContent = st.state;
-          page.querySelector('#RelayError').textContent = st.error || '';
-          page.querySelector('#RelayDetail').textContent = [st.host, st.selfTest, st.certNotAfter ? 'cert until ' + st.certNotAfter : '', st.spki ? 'key pin ' + st.spki : ''].filter(Boolean).join(' | ');
+        return ApiClient.getJSON(ApiClient.getUrl('StatocystRelay/Status')).then(render, function () {
+          $('#RelayError').textContent = 'Could not read the relay status from Jellyfin.'; show($('#RelayError'), true);
         });
       }
+
       function refreshPairing() {
         ApiClient.getJSON(ApiClient.getUrl('StatocystRelay/Pairing/Code')).then(function (c) {
-          page.querySelector('#PairCode').textContent = c.code;
-          page.querySelector('#PairMeta').textContent = 'expires ' + new Date(c.expiresAt).toLocaleTimeString() + ', ' + c.attemptsLeft + ' attempts left';
+          $('#PairCode').textContent = c.code;
+          $('#PairMeta').textContent = 'Expires ' + new Date(c.expiresAt).toLocaleTimeString() + ', ' + c.attemptsLeft + ' attempts left';
         });
         ApiClient.getJSON(ApiClient.getUrl('StatocystRelay/Devices')).then(function (list) {
-          var body = page.querySelector('#DeviceRows');
+          var body = $('#DeviceRows');
           body.innerHTML = '';
-          page.querySelector('#NoDevices').style.display = list.length ? 'none' : '';
+          show($('#NoDevices'), !list.length);
           list.forEach(function (d) {
             var tr = document.createElement('tr');
             [d.name, new Date(d.pairedAt).toLocaleString(), d.lastSeen ? new Date(d.lastSeen).toLocaleString() : 'never'].forEach(function (t) {
@@ -63,6 +192,7 @@
             });
             var td = document.createElement('td');
             var b = document.createElement('button'); b.type = 'button'; b.className = 'raised'; b.textContent = 'Revoke';
+            b.setAttribute('aria-label', 'Revoke ' + d.name);
             b.addEventListener('click', function () {
               if (!confirm('Revoke ' + d.name + '? It is disconnected immediately.')) { return; }
               ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('StatocystRelay/Devices/' + encodeURIComponent(d.id)) }).then(refreshPairing);
@@ -71,22 +201,50 @@
           });
         });
       }
-      page.querySelector('#NewCodeButton').addEventListener('click', function () {
+
+      function postJson(path, obj) {
+        return ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl(path), data: JSON.stringify(obj || {}), contentType: 'application/json', dataType: 'json' });
+      }
+
+      $('#RelayEnabled').addEventListener('change', function (e) {
+        enabledBusy = true;
+        postJson('StatocystRelay/Enabled', { enabled: e.target.checked }).then(render).then(function () { enabledBusy = false; }, function () { enabledBusy = false; refreshStatus(); });
+      });
+
+      $('#NewLinkCodeButton').addEventListener('click', function () {
+        var errEl = $('#LinkCodeError'); show(errEl, false);
+        postJson('StatocystRelay/LinkCode').then(render, function (r) {
+          errEl.textContent = r && r.status === 429 ? 'Too many new codes. Try again in a while.' : 'Could not create a new link code.';
+          show(errEl, true);
+        });
+      });
+
+      $('#NewCodeButton').addEventListener('click', function () {
         ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('StatocystRelay/Pairing/Code') }).then(refreshPairing);
       });
-      page.addEventListener('pageshow', function () {
-        refreshStatus(); refreshPairing(); setInterval(refreshStatus, 5000); setInterval(refreshPairing, 5000);
-        ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-          fields.forEach(function (f) { page.querySelector('#' + f).value = c[f] || ''; });
-        });
-      });
-      page.querySelector('form').addEventListener('submit', function (e) {
+
+      $('#RelayAdvancedForm').addEventListener('submit', function (e) {
         e.preventDefault();
-        ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-          fields.forEach(function (f) { c[f] = page.querySelector('#' + f).value; });
-          ApiClient.updatePluginConfiguration(pluginId, c).then(Dashboard.processPluginConfigurationUpdateResult);
+        var errEl = $('#AdvancedError'); show(errEl, false);
+        postJson('StatocystRelay/Settings', { controlPlaneUrl: $('#ControlPlaneUrl').value, dashboardUrl: $('#DashboardUrl').value }).then(function () {
+          Dashboard.alert({ message: 'Saved.' }); refreshStatus();
+        }, function (r) {
+          var msg = 'Could not save.';
+          try { if (r && r.json) { r.json().then(function (j) { errEl.textContent = j.message || msg; show(errEl, true); }); return; } } catch (x) { }
+          errEl.textContent = msg; show(errEl, true);
         });
       });
+
+      page.addEventListener('pageshow', function () {
+        refreshStatus();
+        ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+          $('#ControlPlaneUrl').value = c.ControlPlaneUrl || '';
+          $('#DashboardUrl').value = c.DashboardUrl || '';
+        });
+        timers.push(setInterval(refreshStatus, 3000));
+        timers.push(setInterval(renderCountdown, 1000));
+      });
+      page.addEventListener('pagehide', function () { timers.forEach(clearInterval); timers = []; });
     })();
   </script>
 </div>

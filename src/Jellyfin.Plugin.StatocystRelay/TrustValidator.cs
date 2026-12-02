@@ -48,30 +48,3 @@ public static class TrustValidator
         };
     }
 }
-
-/// <summary>Talks to the control plane's certificate endpoint.</summary>
-public static class CertificateClient
-{
-    /// <summary>POST /v1/connectors/{id}/certificate with the CSR; returns the PEM chain.</summary>
-    public static async Task<string> RequestAsync(string controlUrl, string id, string token, string csrPem, string? extraRootsFile, CancellationToken ct)
-    {
-        using var handler = new SocketsHttpHandler
-        {
-            SslOptions = { RemoteCertificateValidationCallback = TrustValidator.Create(extraRootsFile) },
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-        };
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(3) };
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{controlUrl.TrimEnd('/')}/v1/connectors/{id}/certificate");
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        req.Content = new StringContent(JsonSerializer.Serialize(new { csr = csrPem }), Encoding.UTF8, "application/json");
-        using var res = await http.SendAsync(req, ct).ConfigureAwait(false);
-        var body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!res.IsSuccessStatusCode)
-        {
-            throw new InvalidOperationException($"control plane returned {(int)res.StatusCode}: {body}");
-        }
-
-        using var doc = JsonDocument.Parse(body);
-        return doc.RootElement.GetProperty("chain").GetString() ?? throw new InvalidOperationException("no chain in response");
-    }
-}

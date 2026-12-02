@@ -63,14 +63,17 @@ public sealed class RelayDiagnosticsController : ControllerBase
 {
     private readonly INetworkManager _network;
     private readonly RelayServices _svc;
+    private readonly Connector.ConnectorLifecycle _lifecycle;
 
     /// <summary>Initializes a new instance of the <see cref="RelayDiagnosticsController"/> class.</summary>
     /// <param name="network">Jellyfin's network manager (its LAN/remote classifier).</param>
     /// <param name="svc">Persistent security state.</param>
-    public RelayDiagnosticsController(INetworkManager network, RelayServices svc)
+    /// <param name="lifecycle">The connector lifecycle.</param>
+    public RelayDiagnosticsController(INetworkManager network, RelayServices svc, Connector.ConnectorLifecycle lifecycle)
     {
         _network = network;
         _svc = svc;
+        _lifecycle = lifecycle;
     }
 
     /// <summary>
@@ -98,6 +101,77 @@ public sealed class RelayDiagnosticsController : ControllerBase
     [HttpGet("Status")]
     [Authorize(Policy = "RequiresElevation")]
     public IActionResult Status() => Ok(RelayStatus.Current);
+
+    /// <summary>Replaces the link code (administrators only).</summary>
+    /// <returns>The status snapshot, or an error.</returns>
+    [HttpPost("LinkCode")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> NewLinkCode(CancellationToken ct)
+    {
+        try
+        {
+            await _lifecycle.RotateLinkCodeAsync(ct).ConfigureAwait(false);
+            return Ok(RelayStatus.Current);
+        }
+        catch (Connector.ConnectorHttpException e)
+        {
+            return StatusCode(e.Status is 409 or 429 or 401 ? e.Status : 502, new { error = e.Error ?? "control_plane_error", message = e.Message });
+        }
+        catch (InvalidOperationException e)
+        {
+            return StatusCode(409, new { error = "not_registered", message = e.Message });
+        }
+    }
+
+    /// <summary>Turns the relay on or off (administrators only). Off disconnects the tunnel and stops polling.</summary>
+    /// <param name="body">The request.</param>
+    /// <returns>The status snapshot.</returns>
+    [HttpPost("Enabled")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult SetEnabled([FromBody] EnabledRequest body)
+    {
+        var plugin = Plugin.Instance;
+        if (plugin is null)
+        {
+            return StatusCode(503);
+        }
+
+        var cfg = plugin.Configuration;
+        cfg.Enabled = body.Enabled;
+        plugin.UpdateConfiguration(cfg);
+        _lifecycle.Wake();
+        RelayStatus.Update(d => d with { Enabled = body.Enabled });
+        return Ok(RelayStatus.Current);
+    }
+
+    /// <summary>Saves the advanced URLs after validating them (administrators only).</summary>
+    /// <param name="body">The request.</param>
+    /// <returns>204, or 400 with the reason.</returns>
+    [HttpPost("Settings")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult SaveSettings([FromBody] SettingsRequest body)
+    {
+        var plugin = Plugin.Instance;
+        if (plugin is null)
+        {
+            return StatusCode(503);
+        }
+
+        string? err = null;
+        var cp = (body.ControlPlaneUrl ?? string.Empty).Trim();
+        var dash = (body.DashboardUrl ?? string.Empty).Trim();
+        if ((cp.Length > 0 && !Connector.UrlRules.ValidateBaseUrl(cp, out err)) || (dash.Length > 0 && !Connector.UrlRules.ValidateBaseUrl(dash, out err)))
+        {
+            return BadRequest(new { error = "invalid_url", message = err });
+        }
+
+        var cfg = plugin.Configuration;
+        cfg.ControlPlaneUrl = cp.TrimEnd('/');
+        cfg.DashboardUrl = dash.TrimEnd('/');
+        plugin.UpdateConfiguration(cfg);
+        _lifecycle.Wake();
+        return NoContent();
+    }
 
     /// <summary>Gets the current pairing code (administrators only).</summary>
     /// <returns>The code and its state.</returns>
@@ -143,3 +217,12 @@ public sealed class RelayDiagnosticsController : ControllerBase
         return new { code = c.Display, expiresAt = c.ExpiresAt, attemptsLeft = c.AttemptsLeft, generation = _svc.Codes.Generation };
     }
 }
+
+/// <summary>Body of POST /StatocystRelay/Enabled.</summary>
+/// <param name="Enabled">The new state.</param>
+public sealed record EnabledRequest(bool Enabled);
+
+/// <summary>Body of POST /StatocystRelay/Settings.</summary>
+/// <param name="ControlPlaneUrl">Control plane URL override (empty: default).</param>
+/// <param name="DashboardUrl">Dashboard URL override (empty: default).</param>
+public sealed record SettingsRequest(string? ControlPlaneUrl, string? DashboardUrl);

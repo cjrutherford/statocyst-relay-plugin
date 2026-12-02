@@ -11,71 +11,36 @@ using Jellyfin.Plugin.StatocystRelay.Tunnel;
 using WebSocketStream = Jellyfin.Plugin.StatocystRelay.Tunnel.WebSocketStream;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Net;
-using Microsoft.Extensions.Hosting;
+using Jellyfin.Plugin.StatocystRelay.Connector;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.StatocystRelay;
 
-/// <summary>Dials the broker, accepts OPEN streams, terminates TLS and forwards HTTP to Jellyfin.</summary>
-public sealed class RelayService : BackgroundService
+/// <summary>Runs one broker connection: self-test, dial, HELLO, accept OPEN streams, terminate TLS and forward HTTP to Jellyfin.</summary>
+public sealed class RelayService : ITunnelRunner
 {
     private readonly ILogger<RelayService> _log;
-    private readonly IApplicationPaths _paths;
     private readonly IConfigurationManager _config;
     private readonly RelayServices _svc;
+    private readonly string _jellyfinVersion;
 
     /// <summary>Initializes a new instance of the <see cref="RelayService"/> class.</summary>
     /// <param name="log">Logger.</param>
-    /// <param name="paths">Application paths.</param>
     /// <param name="config">Jellyfin configuration manager.</param>
     /// <param name="svc">Persistent security state.</param>
-    public RelayService(ILogger<RelayService> log, IApplicationPaths paths, IConfigurationManager config, RelayServices svc)
+    /// <param name="jellyfinVersion">Jellyfin version string for the HELLO.</param>
+    public RelayService(ILogger<RelayService> log, IConfigurationManager config, RelayServices svc, string jellyfinVersion)
     {
         _log = log;
-        _paths = paths;
         _config = config;
         _svc = svc;
+        _jellyfinVersion = jellyfinVersion;
     }
 
     /// <inheritdoc />
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        var delay = TimeSpan.FromSeconds(1);
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            try
-            {
-                await RunOnceAsync(stoppingToken).ConfigureAwait(false);
-                delay = TimeSpan.FromSeconds(1);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception ex)
-            {
-                _log.LogWarning("relay tunnel failed: {Message}", ex.Message);
-                RelayStatus.Update(d => d with { State = d.State == "self-test-failed" ? d.State : "error", Error = d.State == "self-test-failed" ? d.Error : ex.Message });
-            }
-
-            try
-            {
-                await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
-            delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 15));
-        }
-    }
-
-    private async Task RunOnceAsync(CancellationToken ct)
+    public async Task RunAsync(TunnelTarget target, Action connected, Action<byte[]> ctrl, CancellationToken ct)
     {
         var cfg = Plugin.Instance?.Configuration ?? new Configuration.PluginConfiguration();
-        var host = $"{cfg.TunnelId}.{cfg.TunnelDomain}";
-        RelayStatus.Update(d => d with { Host = host });
         var upstream = new Uri(cfg.JellyfinUrl);
         var forwarder = new HttpForwarder(upstream, _log) { SecretHeader = cfg.UseSecretHeader ? RelaySecret.Value : null };
 
@@ -90,47 +55,31 @@ public sealed class RelayService : BackgroundService
             await SelfTestOrThrowAsync(forwarder, ct).ConfigureAwait(false);
         }
 
-        // 2. Certificate: identity key + control-plane issued chain (or a dev self-signed cert without a control plane).
+        // 2. Tunnel. The certificate is installed by the connector lifecycle before this runs.
         var store = _svc.Store;
-        if (string.IsNullOrEmpty(cfg.ControlPlaneUrl))
-        {
-            store.InstallSelfSigned(host);
-        }
-        else
-        {
-            if (store.Context is null || store.NotAfter <= DateTimeOffset.UtcNow.AddMinutes(1))
-            {
-                await IssueAsync(cfg, store, host, ct).ConfigureAwait(false);
-            }
-
-            _renewal ??= Task.Run(() => RenewLoopAsync(store, ct), CancellationToken.None);
-        }
-
-        PublishCert(store);
-
-        // 3. Tunnel.
         using var ws = new ClientWebSocket();
-        ws.Options.RemoteCertificateValidationCallback = TrustValidator.Create(cfg.ExtraTrustedRootsFile);
-        await ws.ConnectAsync(new Uri(cfg.BrokerUrl), ct).ConfigureAwait(false);
+        ws.Options.RemoteCertificateValidationCallback = TrustValidator.Create(target.ExtraRootsFile);
+        await ws.ConnectAsync(new Uri(target.BrokerUrl), ct).ConfigureAwait(false);
         var mux = new TunnelMux(new WebSocketStream(ws));
-        mux.OnCtrl = p => _log.LogInformation("broker ctrl: {Ctrl}", Encoding.UTF8.GetString(p));
+        mux.OnCtrl = p =>
+        {
+            _log.LogInformation("broker ctrl: {Ctrl}", Encoding.UTF8.GetString(p));
+            ctrl(p);
+        };
         mux.OnStream = s => HandleStreamAsync(s, store, forwarder, ct);
         var hello = JsonSerializer.SerializeToUtf8Bytes(new
         {
             v = 1,
-            token = cfg.ConnectorToken,
+            token = target.Token,
             plugin = typeof(RelayService).Assembly.GetName().Version?.ToString(),
-            jellyfin = "unknown",
+            jellyfin = _jellyfinVersion,
         });
         await mux.SendHelloAsync(hello).ConfigureAwait(false);
-        _log.LogInformation("relay tunnel connected to {Url} as {Host}", cfg.BrokerUrl, host);
-        RelayStatus.Update(d => d with { State = "connected", Error = null });
+        _log.LogInformation("relay tunnel connected to {Url} as {Host}", target.BrokerUrl, target.Host);
+        connected();
         await mux.RunAsync(ct).ConfigureAwait(false);
         _log.LogInformation("relay tunnel closed");
-        RelayStatus.Update(d => d with { State = "reconnecting" });
     }
-
-    private Task? _renewal;
 
     private async Task SelfTestOrThrowAsync(HttpForwarder forwarder, CancellationToken ct)
     {
@@ -159,65 +108,6 @@ public sealed class RelayService : BackgroundService
         _log.LogError("relay {Msg}", msg);
         RelayStatus.Update(d => d with { State = "self-test-failed", SelfTest = "FAILED: " + r.Detail, Error = msg });
         throw new InvalidOperationException(msg);
-    }
-
-    private async Task IssueAsync(Configuration.PluginConfiguration cfg, CertStore store, string host, CancellationToken ct)
-    {
-        RelayStatus.Update(d => d with { State = "requesting-certificate" });
-        var csr = store.CreateCsrPem(host);
-        var chain = await CertificateClient.RequestAsync(cfg.ControlPlaneUrl, cfg.TunnelId, cfg.ConnectorToken, csr, cfg.ExtraTrustedRootsFile, ct).ConfigureAwait(false);
-        store.Install(chain);
-        _log.LogInformation("installed certificate for {Host}, valid until {NotAfter}, renew at {RenewAt}, spki {Spki}", host, store.NotAfter, store.RenewAt, store.SpkiSha256());
-        RelayStatus.Update(d => d with
-        {
-            CertificatesIssued = d.CertificatesIssued + 1,
-            LastCertificateAt = DateTimeOffset.UtcNow.ToString("O"),
-        });
-        PublishCert(store);
-    }
-
-    private static void PublishCert(CertStore store) => RelayStatus.Update(d => d with
-    {
-        CertNotAfter = store.NotAfter?.ToString("O"),
-        CertRenewAt = store.RenewAt?.ToString("O"),
-        Spki = store.SpkiSha256(),
-    });
-
-    /// <summary>Renews at 2/3 of the lifetime with the same identity key; new streams pick up the new chain.</summary>
-    private async Task RenewLoopAsync(CertStore store, CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                var due = store.RenewAt;
-                if (due is not null && due > DateTimeOffset.UtcNow)
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(Math.Clamp((due.Value - DateTimeOffset.UtcNow).TotalSeconds, 0.2, 30)), ct).ConfigureAwait(false);
-                    continue;
-                }
-
-                var cfg = Plugin.Instance?.Configuration ?? new Configuration.PluginConfiguration();
-                await IssueAsync(cfg, store, $"{cfg.TunnelId}.{cfg.TunnelDomain}", ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (Exception ex)
-            {
-                _log.LogWarning("certificate renewal failed, retrying in 60s: {Message}", ex.Message);
-                RelayStatus.Update(d => d with { Error = "certificate renewal failed: " + ex.Message });
-                try
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
-            }
-        }
     }
 
     private async Task HandleStreamAsync(TunnelStream s, CertStore store, HttpForwarder fwd, CancellationToken ct)

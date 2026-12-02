@@ -47,6 +47,12 @@ public sealed class CertStore
     /// <returns>32 bytes.</returns>
     public byte[] SpkiHash() => SHA256.HashData(_key.ExportSubjectPublicKeyInfo());
 
+    /// <summary>Gets the DNS name of the leaf certificate (null without a certificate).</summary>
+    public string? DnsName
+    {
+        get { lock (_gate) { return _leaf?.GetNameInfo(X509NameType.DnsName, false); } }
+    }
+
     /// <summary>Gets the leaf certificate's NotBefore.</summary>
     public DateTimeOffset? NotBefore
     {

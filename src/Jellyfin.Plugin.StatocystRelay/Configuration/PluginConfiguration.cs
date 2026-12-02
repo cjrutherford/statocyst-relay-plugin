@@ -5,16 +5,25 @@ namespace Jellyfin.Plugin.StatocystRelay.Configuration;
 /// <summary>Plugin settings (S1: static dev values).</summary>
 public class PluginConfiguration : BasePluginConfiguration
 {
-    /// <summary>Gets or sets the broker WebSocket URL, e.g. ws://broker:7444/v1/tunnel.</summary>
-    public string BrokerUrl { get; set; } = "ws://127.0.0.1:7444/v1/tunnel";
+    /// <summary>Gets or sets a value indicating whether the relay is on (off: no tunnel, no polling).</summary>
+    public bool Enabled { get; set; } = true;
 
-    /// <summary>Gets or sets the static dev connector token.</summary>
-    public string ConnectorToken { get; set; } = "dev-token";
+    /// <summary>Gets or sets the relay base domain. Control plane, broker and dashboard URLs derive from it unless overridden.</summary>
+    public string RelayDomain { get; set; } = Connector.UrlRules.DefaultDomain;
 
-    /// <summary>Gets or sets the tunnel id (host label).</summary>
-    public string TunnelId { get; set; } = "abcde12345";
+    /// <summary>Gets or sets the dashboard URL users open to link the server (empty: derived from the domain).</summary>
+    public string DashboardUrl { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets the tunnel base domain.</summary>
+    /// <summary>Gets or sets the broker WebSocket URL override (empty: wss://connect.&lt;domain&gt;/v1/tunnel).</summary>
+    public string BrokerUrl { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the static dev connector token (dev override together with TunnelId, or env STATOCYST_RELAY_DEV_TOKEN). Empty in normal use.</summary>
+    public string ConnectorToken { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the static dev tunnel id (host label). Empty in normal use.</summary>
+    public string TunnelId { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the tunnel base domain for the static dev override.</summary>
     public string TunnelDomain { get; set; } = "tunnel.localtest";
 
     /// <summary>Gets or sets Jellyfin's local URL the forwarder connects to.</summary>
@@ -36,7 +45,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the startup self-test gates the tunnel (leave on).</summary>
     public bool SelfTestEnabled { get; set; } = true;
 
-    /// <summary>Gets or sets the control plane base URL, e.g. https://api.localtest. Empty = dev self-signed certificate.</summary>
+    /// <summary>Gets or sets the control plane base URL override (empty: https://api.&lt;domain&gt;). https only, http for localhost/dev hosts. In the static dev override, empty means a self-signed certificate.</summary>
     public string ControlPlaneUrl { get; set; } = string.Empty;
 
     /// <summary>Gets or sets an optional PEM bundle of extra trusted roots for the control plane and broker (dev/staging).</summary>
