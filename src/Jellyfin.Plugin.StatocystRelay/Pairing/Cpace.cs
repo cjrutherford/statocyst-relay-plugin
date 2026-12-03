@@ -1,7 +1,6 @@
 // CPace-X25519-SHA512 (draft-irtf-cfrg-cpace-20) with Statocyst key confirmation: responder side.
 // Ported from spikes/s2-pake/dotnet/Pake.cs; pinned by the draft's Appendix B.1 vector and the shared vectors.json.
-// X25519 comes from BouncyCastle (the BCL has none); the Elligator2 map is plain BigInteger field math.
-using System.Numerics;
+// X25519 comes from BouncyCastle (the BCL has none); the Elligator2 map is constant-time limb arithmetic (FieldCt).
 using System.Security.Cryptography;
 using System.Text;
 using Org.BouncyCastle.Math.EC.Rfc7748;
@@ -11,7 +10,6 @@ namespace Jellyfin.Plugin.StatocystRelay.Pairing;
 /// <summary>CPace primitives shared by both roles (the app implements the initiator).</summary>
 public static class Cpace
 {
-    private static readonly BigInteger P = (BigInteger.One << 255) - 19;
     private static readonly byte[] Dsi = Encoding.ASCII.GetBytes("CPace255");
 
     /// <summary>Lower-case hex.</summary>
@@ -67,31 +65,6 @@ public static class Cpace
         return LvCat(Dsi, prs, new byte[zpad], ci, sid);
     }
 
-    private static BigInteger Mod(BigInteger x)
-    {
-        var r = x % P;
-        return r < 0 ? r + P : r;
-    }
-
-    private static BigInteger Inv0(BigInteger x) => BigInteger.ModPow(Mod(x), P - 2, P);
-
-    private static BigInteger Elligator2(BigInteger r)
-    {
-        var a = new BigInteger(486662);
-        var v = Mod(-a * Inv0(1 + (2 * r * r)));
-        var e = BigInteger.ModPow(Mod((v * v * v) + (a * v * v) + v), (P - 1) / 2, P);
-        BigInteger eps = e == P - 1 ? -1 : e;
-        return Mod((eps * v) - ((1 - eps) * a * Inv0(2)));
-    }
-
-    private static byte[] Int2Le(BigInteger x)
-    {
-        var b = x.ToByteArray(isUnsigned: true, isBigEndian: false);
-        var o = new byte[32];
-        Array.Copy(b, o, b.Length);
-        return o;
-    }
-
     /// <summary>Computes the password-derived generator (u coordinate).</summary>
     /// <param name="prs">Password.</param>
     /// <param name="ci">Channel identifier.</param>
@@ -101,7 +74,7 @@ public static class Cpace
     {
         var h = SHA512.HashData(GeneratorString(prs, ci, sid))[..32];
         h[31] &= 0x7f;
-        return Int2Le(Elligator2(new BigInteger(h, isUnsigned: true, isBigEndian: false)));
+        return FieldCt.Elligator2(FieldCt.Unpack(h));
     }
 
     /// <summary>X25519 scalar multiplication; rejects an all-zero (low order) result.</summary>
@@ -112,7 +85,13 @@ public static class Cpace
     {
         var r = new byte[32];
         X25519.ScalarMult(k, 0, u, 0, r, 0);
-        if (r.All(b => b == 0))
+        int acc = 0;
+        for (int i = 0; i < r.Length; i++)
+        {
+            acc |= r[i]; // constant-time zero test: no early exit
+        }
+
+        if (acc == 0)
         {
             throw new CryptographicException("low-order point");
         }
