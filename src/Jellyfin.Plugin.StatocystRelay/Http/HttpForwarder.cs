@@ -25,27 +25,79 @@ public sealed class HttpForwarder
     /// <summary>Gets or sets an optional in-process trust secret sent to Jellyfin as X-Statocyst-Relay-Auth.</summary>
     public string? SecretHeader { get; set; }
 
-    public async Task ServeAsync(Stream client, string clientIp, CancellationToken ct)
+    /// <summary>Gets or sets an optional interceptor that may answer requests itself (song sharing) before anything is forwarded.</summary>
+    internal IRequestInterceptor? Interceptor { get; set; }
+
+    public Task ServeAsync(Stream client, string clientIp, CancellationToken ct) => ServeAsync(client, new RequestContext(clientIp, null), ct);
+
+    internal async Task ServeAsync(Stream client, RequestContext rc, CancellationToken ct)
     {
+        var clientIp = rc.ClientIp;
         var cio = new BufferedIo(client);
         while (!ct.IsCancellationRequested)
         {
             HttpHead req;
             try
             {
-                var raw = await cio.ReadHeadAsync(HttpHeadParser.MaxHeadBytes, ct).ConfigureAwait(false);
+                // Anonymous connections (song-share viewers) get 30 s to send each request head, so idle ones cannot pin tunnel streams.
+                using var headCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                if (rc.Device is null && Interceptor is not null)
+                {
+                    headCts.CancelAfter(TimeSpan.FromSeconds(30));
+                }
+
+                byte[]? raw;
+                try
+                {
+                    raw = await cio.ReadHeadAsync(HttpHeadParser.MaxHeadBytes, headCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 if (raw is null)
                 {
                     return;
                 }
 
-                req = HttpHeadParser.ParseRequest(raw, BasePath.Length == 0 ? "/" : BasePath);
+                // The base path is enforced below, only for requests that are forwarded (the interceptor owns /s/* at the root).
+                req = HttpHeadParser.ParseRequest(raw, Interceptor is null ? (BasePath.Length == 0 ? "/" : BasePath) : "/");
             }
             catch (RelayHttpException ex)
             {
                 _log.LogWarning("rejecting request from {Ip}: {Msg}", clientIp, ex.Message);
                 await WriteErrorAsync(client, ex.Status, ex.Message, ct).ConfigureAwait(false);
                 return;
+            }
+
+            if (Interceptor is not null)
+            {
+                var r = await Interceptor.HandleAsync(rc, req, cio, client, ct).ConfigureAwait(false);
+                if (r == InterceptResult.Close)
+                {
+                    return;
+                }
+
+                if (r == InterceptResult.KeepAlive)
+                {
+                    if (req.HasToken("Connection", "close") || (req.Version == "HTTP/1.0" && !req.HasToken("Connection", "keep-alive")))
+                    {
+                        return;
+                    }
+
+                    continue;
+                }
+
+                try
+                {
+                    HttpHeadParser.ValidateTarget(req.Target, BasePath.Length == 0 ? "/" : BasePath);
+                }
+                catch (RelayHttpException ex)
+                {
+                    await WriteErrorAsync(client, ex.Status, ex.Message, ct).ConfigureAwait(false);
+                    return;
+                }
             }
 
             bool keepAlive;

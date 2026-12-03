@@ -7,6 +7,7 @@ using System.Text.Json;
 using Jellyfin.Plugin.StatocystRelay.Devices;
 using Jellyfin.Plugin.StatocystRelay.Http;
 using Jellyfin.Plugin.StatocystRelay.Pairing;
+using Jellyfin.Plugin.StatocystRelay.Sharing;
 using Jellyfin.Plugin.StatocystRelay.Tunnel;
 using WebSocketStream = Jellyfin.Plugin.StatocystRelay.Tunnel.WebSocketStream;
 using MediaBrowser.Common.Configuration;
@@ -23,14 +24,22 @@ public sealed class RelayService : ITunnelRunner
     private readonly IConfigurationManager _config;
     private readonly RelayServices _svc;
     private readonly string _jellyfinVersion;
+    private readonly MediaBrowser.Controller.Library.ILibraryManager _library;
+    private readonly MediaBrowser.Controller.MediaEncoding.IMediaEncoder _encoder;
+    private volatile string? _publicHost;
+    private IShareMedia? _media;
 
     /// <summary>Initializes a new instance of the <see cref="RelayService"/> class.</summary>
     /// <param name="log">Logger.</param>
     /// <param name="config">Jellyfin configuration manager.</param>
     /// <param name="svc">Persistent security state.</param>
     /// <param name="jellyfinVersion">Jellyfin version string for the HELLO.</param>
-    public RelayService(ILogger<RelayService> log, IConfigurationManager config, RelayServices svc, string jellyfinVersion)
+    /// <param name="library">Jellyfin's library (song sharing resolves the shared file).</param>
+    /// <param name="encoder">Jellyfin's media encoder (locates ffmpeg).</param>
+    public RelayService(ILogger<RelayService> log, IConfigurationManager config, RelayServices svc, string jellyfinVersion, MediaBrowser.Controller.Library.ILibraryManager library, MediaBrowser.Controller.MediaEncoding.IMediaEncoder encoder)
     {
+        _library = library;
+        _encoder = encoder;
         _log = log;
         _config = config;
         _svc = svc;
@@ -42,7 +51,22 @@ public sealed class RelayService : ITunnelRunner
     {
         var cfg = Plugin.Instance?.Configuration ?? new Configuration.PluginConfiguration();
         var upstream = new Uri(cfg.JellyfinUrl);
-        var forwarder = new HttpForwarder(upstream, _log) { SecretHeader = cfg.UseSecretHeader ? RelaySecret.Value : null };
+        _publicHost = target.Host;
+        _media ??= new JellyfinShareMedia(_library, _encoder, _svc.Dir, _log);
+        var secret = cfg.UseSecretHeader ? RelaySecret.Value : null;
+        var selfTestForwarder = new HttpForwarder(upstream, _log) { SecretHeader = secret };
+        var forwarder = new HttpForwarder(upstream, _log)
+        {
+            SecretHeader = secret,
+            Interceptor = new ShareHandler(
+                _svc.Shares,
+                _media,
+                new JellyfinShareAuthorizer(() => Plugin.Instance?.Configuration.JellyfinUrl ?? cfg.JellyfinUrl),
+                () => Plugin.Instance?.Configuration.AllowSongSharing ?? true,
+                () => _publicHost,
+                upstream.AbsolutePath,
+                _log),
+        };
 
         if (cfg.ConfigureKnownProxies)
         {
@@ -52,7 +76,7 @@ public sealed class RelayService : ITunnelRunner
         // 1. Refuse to open the tunnel unless Jellyfin classifies relayed clients as remote.
         if (cfg.SelfTestEnabled)
         {
-            await SelfTestOrThrowAsync(forwarder, ct).ConfigureAwait(false);
+            await SelfTestOrThrowAsync(selfTestForwarder, ct).ConfigureAwait(false);
         }
 
         // 2. Tunnel. The certificate is installed by the connector lifecycle before this runs.
@@ -173,30 +197,33 @@ public sealed class RelayService : ITunnelRunner
                 ServerCertificateContext = store.Context,
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                 ApplicationProtocols = new List<SslApplicationProtocol> { SslApplicationProtocol.Http11 },
+                // The certificate is requested but not required: a connection without a valid device certificate is anonymous and may
+                // only reach /s/* (ShareHandler). Anything else on it is dropped before a byte reaches Jellyfin.
                 ClientCertificateRequired = true,
                 AllowTlsResume = false, // every connection must run the registry check in the validation callback
                 RemoteCertificateValidationCallback = (_, cert, _, _) =>
                 {
                     if (cert is null)
                     {
-                        return false;
+                        return true; // anonymous
                     }
 
                     var leaf = cert as X509Certificate2 ?? new X509Certificate2(cert);
-                    if (!_svc.Ca.ValidateChain(leaf))
+                    if (_svc.Ca.ValidateChain(leaf))
                     {
-                        return false;
+                        device = _svc.Devices.FindActive(Convert.ToHexString(DeviceCa.SpkiHash(leaf.PublicKey)).ToLowerInvariant());
                     }
 
-                    device = _svc.Devices.FindActive(Convert.ToHexString(DeviceCa.SpkiHash(leaf.PublicKey)).ToLowerInvariant());
-                    return device is not null;
+                    return true; // invalid, foreign or revoked certificates are treated like no certificate
                 },
             },
             handshakeCts.Token).ConfigureAwait(false);
 
         if (device is null)
         {
-            await s.ResetAsync("no-device").ConfigureAwait(false);
+            // Anonymous: no device registration, no revocation hook, no Touch. The interceptor admits /s/* only.
+            await fwd.ServeAsync(ssl, new RequestContext(clientIp, null), ct).ConfigureAwait(false);
+            await s.CloseWriteAsync().ConfigureAwait(false);
             return;
         }
 
@@ -220,7 +247,7 @@ public sealed class RelayService : ITunnelRunner
             {
             }
         });
-        await fwd.ServeAsync(ssl, clientIp, live.Token).ConfigureAwait(false);
+        await fwd.ServeAsync(ssl, new RequestContext(clientIp, device), live.Token).ConfigureAwait(false);
         await s.CloseWriteAsync().ConfigureAwait(false);
     }
 

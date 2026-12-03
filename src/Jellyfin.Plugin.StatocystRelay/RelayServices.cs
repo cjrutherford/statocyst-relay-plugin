@@ -1,5 +1,6 @@
 using Jellyfin.Plugin.StatocystRelay.Devices;
 using Jellyfin.Plugin.StatocystRelay.Pairing;
+using Jellyfin.Plugin.StatocystRelay.Sharing;
 using MediaBrowser.Common.Configuration;
 
 namespace Jellyfin.Plugin.StatocystRelay;
@@ -15,6 +16,7 @@ public sealed class RelayServices
         Store = CertStore.Open(dir);
         Ca = DeviceCa.Open(dir);
         Devices = DeviceRegistry.Open(dir);
+        Shares = ShareStore.Open(dir);
         Codes = new PairingCodeManager { RequireArming = true };
         PairingGate = new SemaphoreSlim(4, 4);
     }
@@ -30,6 +32,9 @@ public sealed class RelayServices
 
     /// <summary>Gets the device registry.</summary>
     public DeviceRegistry Devices { get; }
+
+    /// <summary>Gets the song share links and their cookie sessions.</summary>
+    public ShareStore Shares { get; }
 
     /// <summary>Gets the cap on concurrent pairing sessions, so pairing cannot starve the tunnel's stream budget.</summary>
     public SemaphoreSlim PairingGate { get; }

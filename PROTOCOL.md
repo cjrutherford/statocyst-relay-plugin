@@ -75,3 +75,24 @@ Revoking a device in the plugin closes its live connections immediately.
 
 - `GET /StatocystRelay/Pairing/Code` -> `{"code":"K7QD-M2X9PW","expiresAt":"...","attemptsLeft":5,"generation":1}`; `POST` same path rotates the code.
 - `GET /StatocystRelay/Devices` -> `[{"id","name","spkiSha256","pairedAt","lastSeen","certNotAfter","connections"}]`; `DELETE /StatocystRelay/Devices/{id}` -> 204 / 404.
+
+## 7. Song sharing
+
+A paired device can create a single-use link to one audio track. The recipient needs no certificate, no account and no app.
+
+**mTLS exception.** The tunnel TLS server requests a client certificate but does not require one. A connection without a valid, unrevoked device certificate is anonymous and may reach only `/s/*`; any other request on it is closed silently (stream reset, no HTTP response). Invalid or revoked certificates are treated as anonymous. `/s/*` is never forwarded to Jellyfin.
+
+**Sender API (device certificate, `X-Emby-Token` of the Jellyfin user).**
+
+- `POST /StatocystRelay/Shares` with `{"itemId":"<audio item id>","expiresInHours":1..720}` (default 168). Returns `201 {"id","url","expiresAt"}`. The `url` is `https://<id>.tunnel.<domain>/s/<token>` and is shown only once. Errors: 401 no token, 403 token invalid or user cannot access the item or sharing is off, 400 bad body, 429 over 20 shares per hour per device.
+- `GET /StatocystRelay/Shares` returns this device's shares: `[{"id","itemId","title","artist","createdAt","expiresAt","consumedAt","status":"active|played|expired"}]`.
+- `DELETE /StatocystRelay/Shares/{id}` revokes (204, or 404 if not this device's).
+- Admin (Jellyfin admin token, via Jellyfin): `GET /StatocystRelay/Shares/All`, `DELETE /StatocystRelay/Shares/All/{id}`; `GET/POST /StatocystRelay/Sharing` toggles the feature.
+
+**Token.** 32 random bytes, base64url (43 chars). Only the SHA-256 of the token text is stored. Compare is constant time. Unknown, used, expired and revoked tokens all return the same 404.
+
+**Recipient flow.** `GET /s/<token>` shows a tap page (title, artist, Open Graph tags, no media URL) and never consumes. `POST /s/<token>/play` consumes the token atomically (first caller wins) and sets `sc_<shareid>=<session>; Path=/s/; Max-Age=14400; HttpOnly; Secure; SameSite=Strict`. The session is stored hashed and is bound to that one share. With the cookie, `GET /s/<token>` shows the player, `GET /s/<token>/stream` serves about 192k AAC (m4a, Range supported) and `GET /s/<token>/art` the cover. No download or browsing.
+
+**CSRF.** `POST .../play` requires `X-Statocyst-Share: 1` and a same-origin `Origin` (or `Sec-Fetch-Site: same-origin`).
+
+**Hardening.** Failed-token attempts are rate limited per client IP (from `X-Forwarded-For` set by the broker). Responses carry a strict CSP (self only, no inline), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`. Share traffic flows through the tunnel and counts toward bandwidth.

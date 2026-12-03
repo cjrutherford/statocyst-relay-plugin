@@ -31,6 +31,8 @@
   <ItemGroup>
     <None Remove="Configuration\configPage.html" />
     <EmbeddedResource Include="Configuration\configPage.html" />
+    <None Remove="Sharing\Assets\*" />
+    <EmbeddedResource Include="Sharing\Assets\*" />
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
       <_Parameter1>Jellyfin.Plugin.StatocystRelay.Tests</_Parameter1>
     </AssemblyAttribute>

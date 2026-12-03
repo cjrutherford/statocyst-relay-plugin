@@ -121,3 +121,7 @@ Severity counts: high 1, medium 5, low 11 (6 fixed, 5 open). Verified without fi
 5. Is `AllowTlsResume = false` plus a per-connection registry check the right revocation model, or should short-lived leaf certificates be used instead?
 6. Should the plugin reject private IP literals in https control-plane URLs outside dev mode?
 7. Is a fixed device CA lifetime of 20 years with no rotation plan acceptable?
+
+## 9. Addendum: song sharing (unauthenticated surface)
+
+Song sharing adds the first surface reachable without a device certificate: `/s/*` on the tunnel (see PROTOCOL.md section 7). The TLS server now requests but does not require a client certificate; the path gate in `ShareHandler` is the only thing separating anonymous callers from Jellyfin, so it deserves reviewer attention. Anonymous non-`/s` requests are closed without a response. Mitigations: 256-bit random hashed tokens, atomic single use, hashed path-scoped sessions bound to one share, CSRF header plus origin check on the one state-changing anonymous call, per-IP failed-token rate limit, strict CSP, no token logging, and server-side ffmpeg transcode (no direct Jellyfin API exposure). Known gap: the certificate request does not advertise the device CA, so browsers holding client certs may show a picker.

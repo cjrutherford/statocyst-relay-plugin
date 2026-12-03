@@ -50,4 +50,7 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets an optional PEM bundle of extra trusted roots for the control plane and broker (dev/staging).</summary>
     public string ExtraTrustedRootsFile { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets a value indicating whether song sharing (single-use links to one track, served by the plugin) is allowed.</summary>
+    public bool AllowSongSharing { get; set; } = true;
 }

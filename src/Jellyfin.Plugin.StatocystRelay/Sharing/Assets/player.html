@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark light">
+<title>{{TITLE}}</title>
+{{OG}}
+<link rel="stylesheet" href="/s/_/player.css">
+</head>
+<body data-mode="{{MODE}}" data-base="{{BASE}}">
+<main class="card">
+  <div class="art"><img id="art" alt="" src="{{BASE}}/art"></div>
+  <h1 id="title">{{TITLE}}</h1>
+  <p id="artist" class="artist">{{ARTIST}}</p>
+  <p id="msg" class="msg" role="status">{{MESSAGE}}</p>
+  <div class="controls">
+    <button id="play" type="button" class="play" aria-label="Play">{{BUTTON}}</button>
+    <div id="bar" class="bar">
+      <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+      <div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
+    </div>
+  </div>
+  <audio id="audio" preload="none" playsinline controlsList="nodownload noplaybackrate" disableRemotePlayback></audio>
+  <nav class="links">
+    <a id="get" href="{{GET_URL}}" rel="noopener noreferrer">Get Statocyst</a>
+    <!-- TODO: register the statocyst:// scheme (desktop + mobile) and agree the path. -->
+    <a id="open" href="{{OPEN_URL}}">Open in Statocyst</a>
+  </nav>
+</main>
+<script src="/s/_/player.js"></script>
+</body>
+</html>

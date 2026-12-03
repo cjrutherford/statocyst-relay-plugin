@@ -19,7 +19,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             sp.GetRequiredService<ILogger<RelayService>>(),
             sp.GetRequiredService<IConfigurationManager>(),
             sp.GetRequiredService<RelayServices>(),
-            version));
+            version,
+            sp.GetRequiredService<MediaBrowser.Controller.Library.ILibraryManager>(),
+            sp.GetRequiredService<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>()));
         serviceCollection.AddSingleton<ConnectorLifecycle>(sp => RelayHost.Create(
             sp.GetRequiredService<RelayServices>(),
             sp.GetRequiredService<RelayService>(),

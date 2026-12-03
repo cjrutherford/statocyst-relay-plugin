@@ -216,6 +216,61 @@ public sealed class RelayDiagnosticsController : ControllerBase
     [Authorize(Policy = "RequiresElevation")]
     public IActionResult Revoke(string id) => _svc.Devices.Revoke(id) ? NoContent() : NotFound();
 
+    /// <summary>Gets whether song sharing is on (administrators only).</summary>
+    /// <returns>The setting.</returns>
+    [HttpGet("Sharing")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult GetSharing() => Ok(new { enabled = Plugin.Instance?.Configuration.AllowSongSharing ?? true });
+
+    /// <summary>Turns song sharing on or off (administrators only). Off: all links stop working and the sender API refuses.</summary>
+    /// <param name="body">The request.</param>
+    /// <returns>The setting.</returns>
+    [HttpPost("Sharing")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult SetSharing([FromBody] EnabledRequest body)
+    {
+        var plugin = Plugin.Instance;
+        if (plugin is null)
+        {
+            return StatusCode(503);
+        }
+
+        var cfg = plugin.Configuration;
+        cfg.AllowSongSharing = body.Enabled;
+        plugin.UpdateConfiguration(cfg);
+        return Ok(new { enabled = cfg.AllowSongSharing });
+    }
+
+    /// <summary>Lists all active share links of all devices (administrators only). Tokens are never stored, so none are shown.</summary>
+    /// <returns>Shares.</returns>
+    [HttpGet("Shares/All")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult AllShares()
+    {
+        var names = _svc.Devices.List().ToDictionary(d => d.Id, d => d.Name);
+        var now = DateTimeOffset.UtcNow;
+        return Ok(_svc.Shares.List(null).Select(s => new
+        {
+            id = s.Id,
+            itemId = s.ItemId,
+            title = s.Title,
+            artist = s.Artist,
+            deviceId = s.DeviceId,
+            deviceName = names.TryGetValue(s.DeviceId, out var n) ? n : null,
+            createdAt = s.CreatedAt,
+            expiresAt = s.ExpiresAt,
+            consumedAt = s.ConsumedAt,
+            status = s.ConsumedAt is not null ? "played" : s.ExpiresAt <= now ? "expired" : "active",
+        }));
+    }
+
+    /// <summary>Revokes any share link (administrators only).</summary>
+    /// <param name="id">Share id.</param>
+    /// <returns>204, or 404.</returns>
+    [HttpDelete("Shares/All/{id}")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult RevokeShare(string id) => _svc.Shares.Revoke(id.ToLowerInvariant(), null) ? NoContent() : NotFound();
+
     private object CodeView()
     {
         var c = _svc.Codes.Current;
