@@ -28,3 +28,12 @@ dotnet test tests/Jellyfin.Plugin.StatocystRelay.Tests   # RollForward=Major: lo
 ```
 
 The exit-test harness lives in the (closed) `statocyst-relay` repo under `spikes/s1/` (recommended-config matrix) and `spikes/s3/` (SWAG + Pebble end to end), both parameterised by `JF_TAG` (10.10.7 | 12.4).
+
+## Direct sharing (no relay needed)
+
+If Jellyfin is already reachable on a public HTTPS DNS name, any Jellyfin user can create single-use song links without the relay or a subscription. Links look like `https://<your host>/StatocystShare/<token>` and are served by the plugin on Jellyfin's own address.
+
+- Set **Public URL** on the plugin page (Song sharing) if Jellyfin is behind a proxy under another name; otherwise the plugin uses Jellyfin's published server URL, then the address the sender connected with (https and a public DNS hostname only: no IP addresses, `localhost`, single labels, `.local`, `.lan`, `.home.arpa`, `.internal`, `.localdomain`). With none of these, creating a link fails with `no_public_url`.
+- The plugin does not do DNS lookups. It only checks that the name looks public; whether it really is reachable is up to your network.
+- Behind a reverse proxy, add the proxy to Jellyfin's KnownProxies so rate limiting sees real client addresses and Jellyfin sees the https scheme.
+- The existing "Allow song sharing" switch turns off both relay and direct links. API and protocol: PROTOCOL.md section 8.

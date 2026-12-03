@@ -36,8 +36,10 @@ public sealed class RelayService : ITunnelRunner
     /// <param name="jellyfinVersion">Jellyfin version string for the HELLO.</param>
     /// <param name="library">Jellyfin's library (song sharing resolves the shared file).</param>
     /// <param name="encoder">Jellyfin's media encoder (locates ffmpeg).</param>
-    public RelayService(ILogger<RelayService> log, IConfigurationManager config, RelayServices svc, string jellyfinVersion, MediaBrowser.Controller.Library.ILibraryManager library, MediaBrowser.Controller.MediaEncoding.IMediaEncoder encoder)
+    /// <param name="media">Shared media pipeline (null: created on first use).</param>
+    public RelayService(ILogger<RelayService> log, IConfigurationManager config, RelayServices svc, string jellyfinVersion, MediaBrowser.Controller.Library.ILibraryManager library, MediaBrowser.Controller.MediaEncoding.IMediaEncoder encoder, IShareMedia? media = null)
     {
+        _media = media;
         _library = library;
         _encoder = encoder;
         _log = log;

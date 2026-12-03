@@ -25,6 +25,8 @@ internal sealed class ShareHandler : IRequestInterceptor
     private readonly Func<bool> _allowed;
     private readonly Func<string?> _publicHost;
     private readonly string _basePath;
+    private readonly string _prefix;
+    private readonly string _mode;
     private readonly Func<DateTimeOffset> _clock;
     private readonly RateLimiter _badTokens = new(30, TimeSpan.FromMinutes(1));
 
@@ -37,8 +39,12 @@ internal sealed class ShareHandler : IRequestInterceptor
     /// <param name="basePath">Jellyfin's base path ("" or "/jellyfin").</param>
     /// <param name="log">Logger.</param>
     /// <param name="clock">Clock.</param>
-    public ShareHandler(ShareStore store, IShareMedia media, IShareAuthorizer auth, Func<bool> allowed, Func<string?> publicHost, string basePath, ILogger log, Func<DateTimeOffset>? clock = null)
+    /// <param name="prefix">Recipient route prefix: <c>/s</c> on the relay endpoint, <c>/StatocystShare</c> in direct mode.</param>
+    /// <param name="mode">Which shares this handler serves: <see cref="ShareModes.Relay"/> or <see cref="ShareModes.Direct"/>.</param>
+    public ShareHandler(ShareStore store, IShareMedia media, IShareAuthorizer auth, Func<bool> allowed, Func<string?> publicHost, string basePath, ILogger log, Func<DateTimeOffset>? clock = null, string prefix = "/s", string mode = ShareModes.Relay)
     {
+        _prefix = prefix;
+        _mode = mode;
         _store = store;
         _media = media;
         _auth = auth;
@@ -100,7 +106,14 @@ internal sealed class ShareHandler : IRequestInterceptor
 
     // ---- /s/* (anonymous allowed)
 
-    private async Task<InterceptResult> HandleShareAsync(RequestContext rc, HttpHead req, string path, Stream client, CancellationToken ct)
+    /// <summary>Serves one recipient request (<c>{prefix}/...</c>). Direct mode calls this from the ASP.NET route.</summary>
+    /// <param name="rc">Client address and path base.</param>
+    /// <param name="req">The request head.</param>
+    /// <param name="path">Request path below the path base, no query.</param>
+    /// <param name="client">Raw HTTP/1.1 response sink.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <returns>What to do with the connection.</returns>
+    internal async Task<InterceptResult> HandleShareAsync(RequestContext rc, HttpHead req, string path, Stream client, CancellationToken ct)
     {
         if (!_allowed())
         {
@@ -108,7 +121,7 @@ internal sealed class ShareHandler : IRequestInterceptor
         }
 
         bool head = req.Method == "HEAD";
-        if (path == "/s/_/player.js" || path == "/s/_/player.css")
+        if (path == _prefix + "/_/player.js" || path == _prefix + "/_/player.css")
         {
             if (req.Method is not ("GET" or "HEAD"))
             {
@@ -120,24 +133,29 @@ internal sealed class ShareHandler : IRequestInterceptor
             return await Send(client, req, 200, "OK", js ? "text/javascript; charset=utf-8" : "text/css; charset=utf-8", bytes, ct, cache: "no-cache").ConfigureAwait(false);
         }
 
-        var parts = path.Split('/'); // "", "s", token, [action]
-        if (parts.Length is < 3 or > 4 || !ShareStore.IsWellFormedToken(parts[2]))
+        if (!path.StartsWith(_prefix + "/", StringComparison.Ordinal))
         {
-            return await Gone(client, req, ct).ConfigureAwait(false);
+            return await Gone(rc, client, req, ct).ConfigureAwait(false);
         }
 
-        var token = parts[2];
-        var action = parts.Length == 4 ? parts[3] : string.Empty;
+        var parts = path[(_prefix.Length + 1)..].Split('/'); // token, [action]
+        if (parts.Length is < 1 or > 2 || !ShareStore.IsWellFormedToken(parts[0]))
+        {
+            return await Gone(rc, client, req, ct).ConfigureAwait(false);
+        }
+
+        var token = parts[0];
+        var action = parts.Length == 2 ? parts[1] : string.Empty;
         if (_badTokens.IsLimited(rc.ClientIp))
         {
             return await Text(client, req, 429, "Too Many Requests", "Too many attempts", ct, extra: new() { ["Retry-After"] = "60" }).ConfigureAwait(false);
         }
 
         var share = _store.FindByToken(token);
-        if (share is null)
+        if (share is null || share.Mode != _mode)
         {
             _badTokens.TryHit(rc.ClientIp);
-            return await Gone(client, req, ct).ConfigureAwait(false);
+            return await Gone(rc, client, req, ct).ConfigureAwait(false);
         }
 
         var now = _clock();
@@ -154,10 +172,10 @@ internal sealed class ShareHandler : IRequestInterceptor
 
                 if (session)
                 {
-                    return await Page(client, req, "player", share, token, ct).ConfigureAwait(false);
+                    return await Page(rc, client, req, "player", share, token, ct).ConfigureAwait(false);
                 }
 
-                return unconsumed ? await Page(client, req, "tap", share, token, ct).ConfigureAwait(false) : await Gone(client, req, ct).ConfigureAwait(false);
+                return unconsumed ? await Page(rc, client, req, "tap", share, token, ct).ConfigureAwait(false) : await Gone(rc, client, req, ct).ConfigureAwait(false);
 
             case "play":
                 if (req.Method != "POST")
@@ -179,13 +197,13 @@ internal sealed class ShareHandler : IRequestInterceptor
                 if (consumed is null)
                 {
                     _badTokens.TryHit(rc.ClientIp);
-                    return await Gone(client, req, ct).ConfigureAwait(false);
+                    return await Gone(rc, client, req, ct).ConfigureAwait(false);
                 }
 
                 var cookie = _store.StartSession(consumed.Id);
                 _media.Prefetch(consumed.ItemId);
                 var max = (int)ShareLimits.SessionLifetime.TotalSeconds;
-                return await Send(client, req, 204, "No Content", null, null, ct, extra: new() { ["Set-Cookie"] = $"{CookiePrefix}{consumed.Id}={cookie}; Path=/s/; Max-Age={max}; HttpOnly; Secure; SameSite=Strict", ["X-Statocyst-Open"] = OpenUrl(consumed.ItemId, req) }).ConfigureAwait(false);
+                return await Send(client, req, 204, "No Content", null, null, ct, extra: new() { ["Set-Cookie"] = $"{CookiePrefix}{consumed.Id}={cookie}; Path={rc.PathBase}{_prefix}/; Max-Age={max}; HttpOnly; Secure; SameSite=Strict", ["X-Statocyst-Open"] = OpenUrl(consumed.ItemId, req) }).ConfigureAwait(false);
 
             case "stream":
                 if (req.Method is not ("GET" or "HEAD"))
@@ -196,7 +214,7 @@ internal sealed class ShareHandler : IRequestInterceptor
                 if (!session)
                 {
                     _badTokens.TryHit(rc.ClientIp);
-                    return await Gone(client, req, ct).ConfigureAwait(false);
+                    return await Gone(rc, client, req, ct).ConfigureAwait(false);
                 }
 
                 return await StreamAsync(client, req, share.ItemId, head, ct).ConfigureAwait(false);
@@ -209,7 +227,7 @@ internal sealed class ShareHandler : IRequestInterceptor
 
                 if (!session)
                 {
-                    return await Gone(client, req, ct).ConfigureAwait(false);
+                    return await Gone(rc, client, req, ct).ConfigureAwait(false);
                 }
 
                 // seekable: the complete cache file exists, so Range requests work (until then the stream is live-only)
@@ -223,7 +241,7 @@ internal sealed class ShareHandler : IRequestInterceptor
 
                 if (!session && !unconsumed)
                 {
-                    return await Gone(client, req, ct).ConfigureAwait(false);
+                    return await Gone(rc, client, req, ct).ConfigureAwait(false);
                 }
 
                 var art = await _media.GetArtAsync(share.ItemId, ct).ConfigureAwait(false);
@@ -232,7 +250,7 @@ internal sealed class ShareHandler : IRequestInterceptor
                     : await Send(client, req, 200, "OK", "image/jpeg", art, ct, cache: "private, max-age=3600").ConfigureAwait(false);
 
             default:
-                return await Gone(client, req, ct).ConfigureAwait(false);
+                return await Gone(rc, client, req, ct).ConfigureAwait(false);
         }
     }
 
@@ -564,8 +582,9 @@ internal sealed class ShareHandler : IRequestInterceptor
             return false;
         }
 
-        var pub = _publicHost();
-        if (pub is not null && !host.Equals(NormalizeHost(pub), StringComparison.OrdinalIgnoreCase))
+        var pub = NormalizeHost(_publicHost());
+        bool direct = _mode == ShareModes.Direct;
+        if (!direct && pub is not null && !host.Equals(pub, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -578,7 +597,9 @@ internal sealed class ShareHandler : IRequestInterceptor
         var origin = req.Get("Origin");
         if (origin is not null)
         {
-            return origin.Equals("https://" + host, StringComparison.OrdinalIgnoreCase);
+            // direct mode: a reverse proxy may rewrite Host, so the configured public host is accepted as well
+            return origin.Equals("https://" + host, StringComparison.OrdinalIgnoreCase)
+                   || (direct && pub is not null && origin.Equals("https://" + pub, StringComparison.OrdinalIgnoreCase));
         }
 
         return string.Equals(req.Get("Sec-Fetch-Site"), "same-origin", StringComparison.OrdinalIgnoreCase);
@@ -627,10 +648,11 @@ internal sealed class ShareHandler : IRequestInterceptor
         return ms.ToArray();
     }
 
-    private async Task<InterceptResult> Page(Stream client, HttpHead req, string mode, ShareRecord share, string token, CancellationToken ct)
+    private async Task<InterceptResult> Page(RequestContext rc, Stream client, HttpHead req, string mode, ShareRecord share, string token, CancellationToken ct)
     {
         var host = _publicHost() ?? NormalizeHost(req.Get("Host")) ?? string.Empty;
-        var baseUrl = "/s/" + token;
+        var ext = rc.PathBase + _prefix;
+        var baseUrl = ext + "/" + token;
         var title = WebUtility.HtmlEncode(share.Title);
         var artist = WebUtility.HtmlEncode(share.Artist ?? string.Empty);
         var og = mode == "tap"
@@ -641,6 +663,7 @@ internal sealed class ShareHandler : IRequestInterceptor
         var open = mode == "player" ? WebUtility.HtmlEncode(OpenLink(share.ItemId, host)) : string.Empty;
         var html = Encoding.UTF8.GetString(Asset("player.html"))
             .Replace("{{OG}}", og, StringComparison.Ordinal)
+            .Replace("{{ASSETS}}", ext + "/_", StringComparison.Ordinal)
             .Replace("{{MODE}}", mode, StringComparison.Ordinal)
             .Replace("{{BASE}}", baseUrl, StringComparison.Ordinal)
             .Replace("{{TITLE}}", title, StringComparison.Ordinal)
@@ -653,12 +676,13 @@ internal sealed class ShareHandler : IRequestInterceptor
         return await Send(client, req, 200, "OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(html), ct).ConfigureAwait(false);
     }
 
-    private async Task<InterceptResult> Gone(Stream client, HttpHead req, CancellationToken ct)
+    private async Task<InterceptResult> Gone(RequestContext rc, Stream client, HttpHead req, CancellationToken ct)
     {
         var html = Encoding.UTF8.GetString(Asset("player.html"))
             .Replace("{{OG}}", string.Empty, StringComparison.Ordinal)
+            .Replace("{{ASSETS}}", rc.PathBase + _prefix + "/_", StringComparison.Ordinal)
             .Replace("{{MODE}}", "gone", StringComparison.Ordinal)
-            .Replace("{{BASE}}", "/s/_", StringComparison.Ordinal)
+            .Replace("{{BASE}}", rc.PathBase + _prefix + "/_", StringComparison.Ordinal)
             .Replace("{{TITLE}}", "Link unavailable", StringComparison.Ordinal)
             .Replace("{{ARTIST}}", string.Empty, StringComparison.Ordinal)
             .Replace("{{MESSAGE}}", "This link has been used or has expired.", StringComparison.Ordinal)

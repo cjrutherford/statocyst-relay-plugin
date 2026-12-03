@@ -168,6 +168,17 @@ public sealed class RelayDiagnosticsController : ControllerBase
         var cfg = plugin.Configuration;
         cfg.ControlPlaneUrl = cp.TrimEnd('/');
         cfg.DashboardUrl = dash.TrimEnd('/');
+        if (body.PublicUrl is not null)
+        {
+            var pub = body.PublicUrl.Trim();
+            if (pub.Length > 0 && Sharing.PublicHost.HttpsBase(pub) is null)
+            {
+                return BadRequest(new { error = "invalid_url", message = "The public address must be an https URL." });
+            }
+
+            cfg.PublicUrl = pub.Length == 0 ? string.Empty : Sharing.PublicHost.HttpsBase(pub)!;
+        }
+
         plugin.UpdateConfiguration(cfg);
         _lifecycle.Wake();
         return NoContent();
@@ -256,7 +267,9 @@ public sealed class RelayDiagnosticsController : ControllerBase
             title = s.Title,
             artist = s.Artist,
             deviceId = s.DeviceId,
-            deviceName = names.TryGetValue(s.DeviceId, out var n) ? n : null,
+            deviceName = s.Mode == Sharing.ShareModes.Direct ? null : names.TryGetValue(s.DeviceId, out var n) ? n : null,
+            userId = s.Mode == Sharing.ShareModes.Direct ? s.UserId : null,
+            mode = s.Mode,
             createdAt = s.CreatedAt,
             expiresAt = s.ExpiresAt,
             consumedAt = s.ConsumedAt,
@@ -285,4 +298,5 @@ public sealed record EnabledRequest(bool Enabled);
 /// <summary>Body of POST /StatocystRelay/Settings.</summary>
 /// <param name="ControlPlaneUrl">Control plane URL override (empty: default).</param>
 /// <param name="DashboardUrl">Dashboard URL override (empty: default).</param>
-public sealed record SettingsRequest(string? ControlPlaneUrl, string? DashboardUrl);
+/// <param name="PublicUrl">Public https address for direct share links (null: unchanged, empty: derive).</param>
+public sealed record SettingsRequest(string? ControlPlaneUrl, string? DashboardUrl, string? PublicUrl = null);

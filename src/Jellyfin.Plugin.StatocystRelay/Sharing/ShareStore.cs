@@ -29,6 +29,21 @@ public static class ShareLimits
     public const int TokenLength = 43;
 }
 
+/// <summary>How a share is served.</summary>
+public static class ShareModes
+{
+    /// <summary>Served through the paid relay tunnel under <c>/s/</c>; created by a paired device.</summary>
+    public const string Relay = "relay";
+
+    /// <summary>Served on Jellyfin's own public HTTPS address under <c>/StatocystShare/</c>; created with the user's Jellyfin token.</summary>
+    public const string Direct = "direct";
+
+    /// <summary>Gets the owner key direct shares carry in <see cref="ShareRecord.DeviceId"/> (so the per-owner rate limit counts them).</summary>
+    /// <param name="userId">Jellyfin user id.</param>
+    /// <returns>The key.</returns>
+    public static string DirectOwner(string userId) => "user:" + userId;
+}
+
 /// <summary>One share link. The token itself is never stored, only its SHA-256.</summary>
 public sealed class ShareRecord
 {
@@ -61,6 +76,9 @@ public sealed class ShareRecord
 
     /// <summary>Gets or sets when the token was consumed by the first play.</summary>
     public DateTimeOffset? ConsumedAt { get; set; }
+
+    /// <summary>Gets or sets how the share is served (<see cref="ShareModes"/>). Records written before direct sharing are relay shares.</summary>
+    public string Mode { get; set; } = ShareModes.Relay;
 
     /// <summary>Gets or sets a value indicating whether the link was revoked.</summary>
     public bool Revoked { get; set; }
@@ -161,7 +179,7 @@ public sealed class ShareStore
     /// <param name="artist">Artist.</param>
     /// <param name="lifetime">Time until the token expires.</param>
     /// <returns>The record and the token.</returns>
-    public (ShareRecord Record, string Token) Create(string itemId, string deviceId, string userId, string title, string? artist, TimeSpan lifetime)
+    public (ShareRecord Record, string Token) Create(string itemId, string deviceId, string userId, string title, string? artist, TimeSpan lifetime, string mode = ShareModes.Relay)
     {
         var token = NewSecret();
         var now = _clock();
@@ -176,6 +194,7 @@ public sealed class ShareStore
             Artist = artist,
             CreatedAt = now,
             ExpiresAt = now + lifetime,
+            Mode = mode,
         };
         lock (_gate)
         {
@@ -302,6 +321,17 @@ public sealed class ShareStore
         }
     }
 
+    /// <summary>Lists a user's live direct shares.</summary>
+    /// <param name="userId">Jellyfin user id.</param>
+    /// <returns>Snapshot, newest first.</returns>
+    public IReadOnlyList<ShareRecord> ListDirect(string userId) => List(ShareModes.DirectOwner(userId));
+
+    /// <summary>Revokes a direct share owned by a user.</summary>
+    /// <param name="id">Share id.</param>
+    /// <param name="userId">Owner.</param>
+    /// <returns>False when not found or not owned.</returns>
+    public bool RevokeDirect(string id, string userId) => Revoke(id, ShareModes.DirectOwner(userId));
+
     /// <summary>Lists live (not revoked, not pruned) shares, optionally of one device.</summary>
     /// <param name="deviceId">Device filter, or null for all.</param>
     /// <returns>Snapshot, newest first.</returns>
@@ -368,6 +398,7 @@ public sealed class ShareStore
         ExpiresAt = s.ExpiresAt,
         ConsumedAt = s.ConsumedAt,
         Revoked = s.Revoked,
+        Mode = s.Mode,
     };
 
     private void Save()

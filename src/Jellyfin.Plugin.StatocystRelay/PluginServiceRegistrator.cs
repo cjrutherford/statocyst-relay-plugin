@@ -15,13 +15,25 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
     {
         var version = applicationHost.ApplicationVersionString;
         serviceCollection.AddSingleton<RelayServices>();
+        // one media pipeline (and one ffmpeg budget) shared by relay and direct shares
+        serviceCollection.AddSingleton<Sharing.JellyfinShareMedia>(sp => new Sharing.JellyfinShareMedia(
+            sp.GetRequiredService<MediaBrowser.Controller.Library.ILibraryManager>(),
+            sp.GetRequiredService<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>(),
+            sp.GetRequiredService<RelayServices>().Dir,
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger("Jellyfin.Plugin.StatocystRelay.Sharing")));
+        serviceCollection.AddSingleton<Sharing.DirectSharing>(sp => Sharing.DirectSharingFactory.Create(
+            sp.GetRequiredService<RelayServices>(),
+            sp.GetRequiredService<Sharing.JellyfinShareMedia>(),
+            sp.GetRequiredService<IConfigurationManager>(),
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger("Jellyfin.Plugin.StatocystRelay.DirectShare")));
         serviceCollection.AddSingleton<RelayService>(sp => new RelayService(
             sp.GetRequiredService<ILogger<RelayService>>(),
             sp.GetRequiredService<IConfigurationManager>(),
             sp.GetRequiredService<RelayServices>(),
             version,
             sp.GetRequiredService<MediaBrowser.Controller.Library.ILibraryManager>(),
-            sp.GetRequiredService<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>()));
+            sp.GetRequiredService<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>(),
+            sp.GetRequiredService<Sharing.JellyfinShareMedia>()));
         serviceCollection.AddSingleton<ConnectorLifecycle>(sp => RelayHost.Create(
             sp.GetRequiredService<RelayServices>(),
             sp.GetRequiredService<RelayService>(),

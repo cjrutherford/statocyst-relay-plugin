@@ -84,6 +84,10 @@
         <span>Allow song sharing</span>
       </label>
       <div id="SharingHelp" class="fieldDescription">Paired devices can create single-use links to one track. Anyone with a link can listen to that track in a web player, without an account, through your relay address. Turning this off stops all links.</div>
+      <div class="inputContainer" style="margin-top:1em"><label class="inputLabel inputLabelUnfocused" for="PublicUrl">Public URL (direct sharing)</label>
+        <input id="PublicUrl" type="url" is="emby-input" placeholder="https://jellyfin.example.com" aria-describedby="PublicUrlHelp" />
+        <div id="PublicUrlHelp" class="fieldDescription">Users whose Jellyfin is already reachable over public HTTPS can share without the relay. Leave empty to use Jellyfin's published server URL, or the address the sender connected with when it is a public https hostname. Must be https. The plugin does not look up DNS.</div>
+        <button is="emby-button" type="button" class="raised" id="SavePublicUrl">Save</button> <span id="PublicUrlMsg" class="fieldDescription"></span></div>
       <table style="width:100%;margin-top:1em"><thead><tr><th align="left" scope="col">Track</th><th align="left" scope="col">Shared by</th><th align="left" scope="col">Status</th><th align="left" scope="col">Expires</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
         <tbody id="ShareRows"></tbody></table>
       <div id="NoShares" class="fieldDescription">No active share links.</div>
@@ -235,7 +239,7 @@
           show($('#NoShares'), !list.length);
           list.forEach(function (s) {
             var tr = document.createElement('tr');
-            [(s.title || '') + (s.artist ? ' - ' + s.artist : ''), s.deviceName || s.deviceId, s.status, new Date(s.expiresAt).toLocaleString()].forEach(function (t) {
+            [(s.title || '') + (s.artist ? ' - ' + s.artist : ''), (s.mode === 'direct' ? 'Direct (Jellyfin user)' : (s.deviceName || s.deviceId)), s.status, new Date(s.expiresAt).toLocaleString()].forEach(function (t) {
               var td = document.createElement('td'); td.textContent = t; tr.appendChild(td);
             });
             var td = document.createElement('td');
@@ -271,6 +275,13 @@
         });
       });
 
+      $('#SavePublicUrl').addEventListener('click', function () {
+        var m = $('#PublicUrlMsg'); m.textContent = '';
+        postJson('StatocystRelay/Settings', { controlPlaneUrl: $('#ControlPlaneUrl').value, dashboardUrl: $('#DashboardUrl').value, publicUrl: $('#PublicUrl').value }).then(function () {
+          m.textContent = 'Saved.';
+        }, function () { m.textContent = 'Must be an https URL.'; });
+      });
+
       $('#NewCodeButton').addEventListener('click', function () {
         ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('StatocystRelay/Pairing/Code') }).then(refreshPairing);
       });
@@ -278,7 +289,7 @@
       $('#RelayAdvancedForm').addEventListener('submit', function (e) {
         e.preventDefault();
         var errEl = $('#AdvancedError'); show(errEl, false);
-        postJson('StatocystRelay/Settings', { controlPlaneUrl: $('#ControlPlaneUrl').value, dashboardUrl: $('#DashboardUrl').value }).then(function () {
+        postJson('StatocystRelay/Settings', { controlPlaneUrl: $('#ControlPlaneUrl').value, dashboardUrl: $('#DashboardUrl').value, publicUrl: $('#PublicUrl').value }).then(function () {
           Dashboard.alert({ message: 'Saved.' }); refreshStatus();
         }, function (r) {
           var msg = 'Could not save.';
@@ -293,6 +304,7 @@
         ApiClient.getPluginConfiguration(pluginId).then(function (c) {
           $('#ControlPlaneUrl').value = c.ControlPlaneUrl || '';
           $('#DashboardUrl').value = c.DashboardUrl || '';
+          $('#PublicUrl').value = c.PublicUrl || '';
         });
         timers.push(setInterval(refreshStatus, 3000));
         timers.push(setInterval(refreshShares, 15000));

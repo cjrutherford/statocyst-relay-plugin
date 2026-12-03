@@ -116,6 +116,12 @@ public interface IShareAuthorizer
     /// <param name="ct">Cancellation.</param>
     /// <returns>The user and track data, or null when the token is invalid or the item is not an accessible audio item.</returns>
     Task<ShareAuthResult?> AuthorizeAsync(string embyToken, string itemId, CancellationToken ct);
+
+    /// <summary>Resolves the Jellyfin user a token belongs to.</summary>
+    /// <param name="embyToken">The caller's Jellyfin token.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <returns>The user id, or null when the token is invalid.</returns>
+    Task<string?> GetUserIdAsync(string embyToken, CancellationToken ct);
 }
 
 /// <summary>
@@ -141,20 +147,8 @@ public sealed class JellyfinShareAuthorizer : IShareAuthorizer
     public async Task<ShareAuthResult?> AuthorizeAsync(string embyToken, string itemId, CancellationToken ct)
     {
         var baseUrl = _baseUrl().TrimEnd('/');
-        using var me = await SendAsync(baseUrl + "/Users/Me", embyToken, ct).ConfigureAwait(false);
-        if (!me.IsSuccessStatusCode)
-        {
-            _log?.LogWarning("Share access check: /Users/Me returned {Status}", (int)me.StatusCode);
-            return null;
-        }
-
-        string userId;
-        using (var doc = JsonDocument.Parse(await me.Content.ReadAsStringAsync(ct).ConfigureAwait(false)))
-        {
-            userId = doc.RootElement.TryGetProperty("Id", out var id) ? id.GetString() ?? string.Empty : string.Empty;
-        }
-
-        if (userId.Length == 0)
+        var userId = await GetUserIdAsync(embyToken, ct).ConfigureAwait(false);
+        if (userId is null)
         {
             return null;
         }
@@ -187,6 +181,21 @@ public sealed class JellyfinShareAuthorizer : IShareAuthorizer
 
         artist ??= it.TryGetProperty("AlbumArtist", out var aa) ? aa.GetString() : null;
         return new ShareAuthResult(userId, title.Length == 0 ? "Untitled" : title, string.IsNullOrEmpty(artist) ? null : artist);
+    }
+
+    /// <inheritdoc />
+    public async Task<string?> GetUserIdAsync(string embyToken, CancellationToken ct)
+    {
+        using var me = await SendAsync(_baseUrl().TrimEnd('/') + "/Users/Me", embyToken, ct).ConfigureAwait(false);
+        if (!me.IsSuccessStatusCode)
+        {
+            _log?.LogWarning("Share access check: /Users/Me returned {Status}", (int)me.StatusCode);
+            return null;
+        }
+
+        using var doc = JsonDocument.Parse(await me.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var userId = doc.RootElement.TryGetProperty("Id", out var id) ? id.GetString() ?? string.Empty : string.Empty;
+        return userId.Length == 0 ? null : userId;
     }
 
     private static Task<HttpResponseMessage> SendAsync(string url, string token, CancellationToken ct)

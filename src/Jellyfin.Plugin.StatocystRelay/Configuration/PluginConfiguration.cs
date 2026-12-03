@@ -53,4 +53,10 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets a value indicating whether song sharing (single-use links to one track, served by the plugin) is allowed.</summary>
     public bool AllowSongSharing { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the public https address of this Jellyfin server used in direct share links (empty: Jellyfin's PublishedServerUrl when https,
+    /// else the address the sender used, when it is a public DNS name over https). Must be https.
+    /// </summary>
+    public string PublicUrl { get; set; } = string.Empty;
 }

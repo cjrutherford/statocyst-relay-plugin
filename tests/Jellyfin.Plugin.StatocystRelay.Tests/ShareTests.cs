@@ -189,6 +189,8 @@ public class ShareHandlerTests
     {
         public Task<ShareAuthResult?> AuthorizeAsync(string embyToken, string itemId, CancellationToken ct) =>
             Task.FromResult<ShareAuthResult?>(embyToken == "good" && itemId == ItemId ? new ShareAuthResult("user1", "Tone <b>", "The Band") : null);
+
+        public Task<string?> GetUserIdAsync(string embyToken, CancellationToken ct) => Task.FromResult<string?>(embyToken == "good" ? "user1" : null);
     }
 
     private sealed class Rig

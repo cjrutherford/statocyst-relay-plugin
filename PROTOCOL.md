@@ -101,3 +101,30 @@ A paired device can create a single-use link to one audio track. The recipient n
 **CSRF.** `POST .../play` requires `X-Statocyst-Share: 1` and a same-origin `Origin` (or `Sec-Fetch-Site: same-origin`).
 
 **Hardening.** Failed-token attempts are rate limited per client IP (from `X-Forwarded-For` set by the broker). Responses carry a strict CSP (self only, no inline), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`. Share traffic flows through the tunnel and counts toward bandwidth.
+
+## 8. Direct sharing
+
+Direct sharing lets a user whose Jellyfin is **already reachable on a public HTTPS DNS name** share single-use song links for free: no relay, no subscription, no device certificate. The plugin serves the recipient pages on Jellyfin's own address. It reuses the §7 handler unchanged: the same share store and token rules (hash only, constant-time compare, atomic single-use consume, identical 404 for unknown/used/expired/revoked), the same cookie session, CSRF rule, CSP and headers, live fragmented-MP4 to faststart streaming, rate limit on failed tokens and deep link. A share is either `relay` or `direct` (`ShareRecord.Mode`, default `relay` for records written before this feature); a token of one mode is not found on the other mode's route.
+
+**Recipient routes** (on Jellyfin's normal ASP.NET pipeline, anonymous, under Jellyfin's base path if any): `GET /StatocystShare/<token>`, `POST /StatocystShare/<token>/play`, `GET /StatocystShare/<token>/stream`, `/art`, `/status`, plus `/StatocystShare/_/player.js|css`. The prefix cannot collide with the Jellyfin web client (`/web`, `/Items`, ...). The session cookie is `sc_<shareid>=...; Path=<basePath>/StatocystShare/; Max-Age=14400; HttpOnly; Secure; SameSite=Strict`. `POST .../play` needs `X-Statocyst-Share: 1` and an `Origin` equal to `https://<Host as Jellyfin saw it>` or to the configured public host (a reverse proxy may rewrite Host), or `Sec-Fetch-Site: same-origin`. The deep link is `statocyst://track/<itemId>?host=<Jellyfin public host>` (host of the Public URL / PublishedServerUrl when set, else the request Host). Failed-token rate limiting keys on the client address Jellyfin resolved (`HttpContext.Connection.RemoteIpAddress`, which honours the admin's KnownProxies); `X-Forwarded-For` is never read by this code.
+
+**Sender API** (authentication: the Jellyfin user's token in the `Authorization: MediaBrowser ... Token="..."` header, also accepted as `Bearer` or `X-Emby-Token`; verified against Jellyfin's `/Users/Me`; Jellyfin's own authorization is not required for these actions):
+
+- `POST /StatocystRelay/DirectShares` `{"itemId","expiresInHours":1..720}` -> `201 {"id","url","expiresAt"}` (the url is shown once). Errors: 400 bad body, 401 missing/invalid token, 403 sharing off or the user cannot access the item, 409 `{"error":"no_public_url"}`, 429 over 20 shares per hour per Jellyfin user, 502 Jellyfin unreachable.
+- `GET /StatocystRelay/DirectShares` -> this user's shares `[{"id","itemId","title","artist","createdAt","expiresAt","consumedAt","status","mode":"direct"}]`.
+- `DELETE /StatocystRelay/DirectShares/{id}` -> 204 / 404 (not this user's).
+- `GET /StatocystRelay/DirectShares/Info` -> `{"enabled":bool,"baseUrl":string|null,"reason":null|"no_public_url"|"sharing_disabled"}`. This lets the app decide whether to offer the menu item.
+
+The owner of a direct share is the Jellyfin user id (`ShareRecord.UserId`; `DeviceId` holds `user:<id>` so the per-owner creation count reuses the store).
+
+**Link base URL**, first match wins:
+
+1. Plugin setting "Public URL" (`PluginConfiguration.PublicUrl`), if set. Must be https (saved only if so).
+2. Jellyfin's PublishedServerUrl (`JELLYFIN_PublishedServerUrl`, else an `all=`/`external=` entry of the network settings), if https.
+3. Derived from the request: the scheme as Jellyfin sees it must be `https` (Jellyfin applies forwarded-proto for known proxies itself), and the host must be a public-looking DNS name: not an IP literal, not `localhost`/`*.localhost`, not a single label, not `*.local`, `*.lan`, `*.home.arpa`, `*.internal`, `*.localdomain`, labels of letters, digits and hyphens, a non-numeric last label. A non-default port is kept; the Jellyfin base path is appended.
+
+If none applies: `409 no_public_url` on create, and Info says `enabled:false`. **The plugin does not resolve DNS** in the request path (slow, spoofable by split-horizon DNS, an availability risk): the host rules only reject names that cannot be public. A host that passes can still be unreachable from the internet; that is the admin's setup. An admin with an unusual name sets the Public URL explicitly (that setting skips the DNS-name rules but must be https).
+
+**Switch and admin.** The §7 sharing on/off switch governs both modes. `GET /StatocystRelay/Shares/All` lists both kinds with `mode` (`relay` entries carry `deviceId`/`deviceName`, `direct` entries carry `userId`); `DELETE /StatocystRelay/Shares/All/{id}` revokes either.
+
+**Security notes.** Public exposure is whatever Jellyfin is exposed to, plus `/StatocystShare/*`, which serves one track per valid token and nothing else. The sender must hold a valid Jellyfin token and have access to the item at creation time (the same check as relay mode).

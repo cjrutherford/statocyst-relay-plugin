@@ -18,7 +18,7 @@ internal enum InterceptResult
 /// <summary>Who is on the other end of the decrypted connection.</summary>
 /// <param name="ClientIp">Client address supplied by the broker.</param>
 /// <param name="Device">The paired device, or null for an anonymous connection (no valid device certificate).</param>
-internal sealed record RequestContext(string ClientIp, DeviceRecord? Device);
+internal sealed record RequestContext(string ClientIp, DeviceRecord? Device, string PathBase = "");
 
 /// <summary>Sees each request before it is forwarded and may answer it itself or end the connection.</summary>
 internal interface IRequestInterceptor
