@@ -51,6 +51,16 @@ internal sealed class FakeControlPlane : IConnectorApi
 
     public TimeSpan CertLifetime { get; set; } = TimeSpan.FromDays(90);
 
+    public DateTimeOffset? TokenIssuedAt { get; set; }
+
+    public bool ForceRotate { get; set; }
+
+    public SuspensionInfo? Suspension { get; set; }
+
+    public int Rotations { get; private set; }
+
+    public ConnectorHttpException? FailRotate { get; set; }
+
     public string Host => "abcde12345.tunnel.example.test";
 
     public Task<RegisterResult> RegisterAsync(string baseUrl, string? pluginVersion, string? jellyfinVersion, CancellationToken ct)
@@ -87,7 +97,21 @@ internal sealed class FakeControlPlane : IConnectorApi
             LinkCodeExpiresAt = State == "unlinked" ? DateTimeOffset.UtcNow.AddMinutes(10) : null,
             Usage = new UsageInfo("2026-12", 100, 200),
             Limits = new LimitsInfo(10, 1_000_000, 50),
+            TokenIssuedAt = TokenIssuedAt,
+            RotateToken = ForceRotate,
+            Suspension = Suspension,
         });
+    }
+
+    public Task<RotateResult> RotateTokenAsync(string baseUrl, string token, CancellationToken ct)
+    {
+        if (FailRotate is not null) { throw FailRotate; }
+        if (token != Token) { throw new ConnectorHttpException(401, "invalid_token", null, null, "401"); }
+        Rotations++;
+        Token = "rot-" + Rotations + "-secret";
+        ForceRotate = false;
+        TokenIssuedAt = DateTimeOffset.UtcNow;
+        return Task.FromResult(new RotateResult(Token, 600));
     }
 
     public Task<string> CertificateAsync(string baseUrl, string connectorId, string token, string csrPem, CancellationToken ct)
@@ -250,6 +274,89 @@ public sealed class ConnectorLifecycleTests : IDisposable
         await _lc.StepAsync(default);
         Assert.Equal(1, _cp.Certs);
         Assert.Equal(1, _tunnel.Runs);
+    }
+
+    private async Task OnlineYoungAsync()
+    {
+        await _lc.StepAsync(default);
+        _cp.State = "linked";
+        _cp.Entitled = true;
+        _cp.TokenIssuedAt = _now;
+        await _lc.StepAsync(default);
+        await _tunnel.WaitForRunAsync(1);
+    }
+
+    [Fact]
+    public async Task YoungTokenIsNotRotated()
+    {
+        await OnlineYoungAsync();
+        _now += TimeSpan.FromDays(29);
+        await _lc.StepAsync(default);
+        Assert.Equal(0, _cp.Rotations);
+    }
+
+    [Fact]
+    public async Task TokenOlderThanThirtyDaysIsRotatedSavedAndUsedByTheTunnel()
+    {
+        await OnlineYoungAsync();
+        var old = _cp.Token;
+        _now += TimeSpan.FromDays(31);
+        await _lc.StepAsync(default);
+        Assert.Equal(1, _cp.Rotations);
+        Assert.NotEqual(old, _cp.Token);
+        Assert.Equal(_cp.Token, _ids.Load()!.Token);
+        await _tunnel.WaitForRunAsync(2);
+        Assert.Equal(_cp.Token, _tunnel.Targets[^1].Token);
+        // the next poll uses the new token and does not rotate again (the server stamps the issue time)
+        _cp.TokenIssuedAt = _now;
+        await _lc.StepAsync(default);
+        Assert.Equal(1, _cp.Rotations);
+        Assert.Equal(_cp.Token, _cp.Tokens[^1]);
+    }
+
+    [Fact]
+    public async Task ForcedRotationHappensAtOnce()
+    {
+        await OnlineYoungAsync();
+        _cp.ForceRotate = true;
+        await _lc.StepAsync(default);
+        Assert.Equal(1, _cp.Rotations);
+        Assert.Equal(_cp.Token, _ids.Load()!.Token);
+    }
+
+    [Fact]
+    public async Task FailedRotationKeepsTheOldTokenAndRetriesLater()
+    {
+        await OnlineYoungAsync();
+        var old = _cp.Token;
+        _cp.ForceRotate = true;
+        _cp.FailRotate = new ConnectorHttpException(500, null, null, null, "boom");
+        await _lc.StepAsync(default);
+        Assert.Equal(old, _ids.Load()!.Token);
+        Assert.Equal("online", _board.Current.State);
+        // not retried on the very next poll
+        _cp.FailRotate = null;
+        await _lc.StepAsync(default);
+        Assert.Equal(0, _cp.Rotations);
+        _now += ConnectorLifecycle.RotateRetry + TimeSpan.FromMinutes(1);
+        await _lc.StepAsync(default);
+        Assert.Equal(1, _cp.Rotations);
+    }
+
+    [Fact]
+    public async Task SuspensionIsShownWithItsReason()
+    {
+        await _lc.StepAsync(default);
+        _cp.State = "linked";
+        _cp.Entitled = false;
+        _cp.Reason = "suspended";
+        _cp.Suspension = new SuspensionInfo("account", "abuse", "Your account is suspended after an abuse report.");
+        await _lc.StepAsync(default);
+        var st = _board.Current;
+        Assert.Equal("not-entitled", st.State);
+        Assert.Equal("suspended", st.EntitlementReason);
+        Assert.Equal("abuse", st.SuspensionReason);
+        Assert.Contains("suspended", st.SuspensionMessage);
     }
 
     [Fact]
@@ -522,6 +629,8 @@ public sealed class ConnectorLifecycleTests : IDisposable
         public Task<LinkCodeResult> NewLinkCodeAsync(string b, string t, CancellationToken ct) => _inner.NewLinkCodeAsync(b, t, ct);
 
         public Task<SelfResult> SelfAsync(string b, string t, string? p, string? j, CancellationToken ct) => _inner.SelfAsync(b, t, p, j, ct);
+
+        public Task<RotateResult> RotateTokenAsync(string b, string t, CancellationToken ct) => _inner.RotateTokenAsync(b, t, ct);
 
         public Task<string> CertificateAsync(string b, string c, string t, string csr, CancellationToken ct) =>
             throw new ConnectorHttpException(503, "unavailable", null, null, "503");

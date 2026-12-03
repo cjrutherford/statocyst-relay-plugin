@@ -52,8 +52,28 @@ public sealed record SelfResult
 
     public int PollSeconds { get; init; }
 
+    /// <summary>Gets when the current connector token was issued; the plugin rotates it after 30 days.</summary>
+    public DateTimeOffset? TokenIssuedAt { get; init; }
+
+    /// <summary>Gets a value indicating whether an operator forced token rotation.</summary>
+    public bool RotateToken { get; init; }
+
+    /// <summary>Gets the operator hold, if any.</summary>
+    public SuspensionInfo? Suspension { get; init; }
+
     public bool Linked => State == "linked";
 }
+
+/// <summary>Why the relay is on operator hold (suspension in <c>self</c>).</summary>
+/// <param name="Scope">account or connector.</param>
+/// <param name="Reason">Closed code: abuse, terms, billing or security.</param>
+/// <param name="Message">Text for the Jellyfin admin.</param>
+public sealed record SuspensionInfo(string? Scope, string? Reason, string? Message);
+
+/// <summary>Result of <c>POST /v1/connectors/rotate-token</c>.</summary>
+/// <param name="ConnectorToken">The new bearer token (secret).</param>
+/// <param name="PreviousValidSeconds">How long the old token keeps working.</param>
+public sealed record RotateResult(string ConnectorToken, int PreviousValidSeconds);
 
 /// <summary>A control-plane call that returned an error status (or could not be made).</summary>
 public sealed class ConnectorHttpException : Exception
@@ -93,6 +113,9 @@ public interface IConnectorApi
     Task<LinkCodeResult> NewLinkCodeAsync(string baseUrl, string token, CancellationToken ct);
 
     Task<SelfResult> SelfAsync(string baseUrl, string token, string? pluginVersion, string? jellyfinVersion, CancellationToken ct);
+
+    /// <summary>Swaps the bearer token for a new one; the old one keeps working for a few minutes.</summary>
+    Task<RotateResult> RotateTokenAsync(string baseUrl, string token, CancellationToken ct);
 
     /// <summary>Requests the certificate; returns the PEM chain.</summary>
     Task<string> CertificateAsync(string baseUrl, string connectorId, string token, string csrPem, CancellationToken ct);
@@ -142,6 +165,9 @@ public sealed class ConnectorApi : IConnectorApi
                 h.TryAddWithoutValidation("X-Jellyfin-Version", jellyfinVersion);
             }
         }, TimeSpan.FromSeconds(30), ct);
+
+    public Task<RotateResult> RotateTokenAsync(string baseUrl, string token, CancellationToken ct) =>
+        SendAsync<RotateResult>(HttpMethod.Post, baseUrl, "/v1/connectors/rotate-token", token, new { }, null, TimeSpan.FromSeconds(30), ct);
 
     public async Task<string> CertificateAsync(string baseUrl, string connectorId, string token, string csrPem, CancellationToken ct)
     {

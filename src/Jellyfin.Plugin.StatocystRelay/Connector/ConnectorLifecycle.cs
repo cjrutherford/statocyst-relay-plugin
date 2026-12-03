@@ -49,6 +49,12 @@ public sealed class ConnectorLifecycle
     public static readonly TimeSpan PollEntitled = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan MaxBackoff = TimeSpan.FromMinutes(5);
 
+    /// <summary>Gets how old the connector token may get before the plugin rotates it.</summary>
+    public static readonly TimeSpan TokenMaxAge = TimeSpan.FromDays(30);
+
+    /// <summary>Gets how long to wait before trying a failed rotation again.</summary>
+    public static readonly TimeSpan RotateRetry = TimeSpan.FromMinutes(30);
+
     private readonly IConnectorApi _api;
     private readonly ConnectorIdentityStore _ids;
     private readonly CertStore _certs;
@@ -66,6 +72,7 @@ public sealed class ConnectorLifecycle
     private string? _pollError, _certError, _tunnelError;
     private TaskCompletionSource _wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _wakePending;
+    private DateTimeOffset _rotateRetryAt;
 
     private TunnelTarget? _target;
     private CancellationTokenSource? _tunnelCts;
@@ -337,6 +344,8 @@ public sealed class ConnectorLifecycle
             _ids.Save(id);
         }
 
+        id = await MaybeRotateTokenAsync(s, id, self, ct).ConfigureAwait(false);
+
         var host = self.Hostname ?? $"{id.TunnelId}.tunnel";
         var monthly = self.Limits?.MonthlyBytes ?? 0;
         _board.Update(d => d with
@@ -344,6 +353,8 @@ public sealed class ConnectorLifecycle
             Linked = true,
             Entitled = self.Entitled,
             EntitlementReason = self.Reason,
+            SuspensionMessage = self.Suspension?.Message,
+            SuspensionReason = self.Suspension?.Reason,
             Until = self.Until?.ToString("O", CultureInfo.InvariantCulture),
             AccountEmail = self.AccountEmail,
             Host = host,
@@ -386,6 +397,42 @@ public sealed class ConnectorLifecycle
 
         EnsureTunnel(new TunnelTarget(s.BrokerUrl, id.Token, host, s.ExtraRootsFile));
         return Jitter(PollEntitled);
+    }
+
+    /// <summary>
+    /// Rotates the connector token every 30 days, and at once when an operator forced it. The new token is saved
+    /// before anything uses it (a crash in between leaves the old one, which still works for the grace period).
+    /// A failed rotation is logged and retried later; it never stops the relay.
+    /// </summary>
+    private async Task<ConnectorIdentity> MaybeRotateTokenAsync(RelaySettings s, ConnectorIdentity id, SelfResult self, CancellationToken ct)
+    {
+        var now = _o.Now();
+        var due = self.RotateToken || (self.TokenIssuedAt is { } at && now - at >= TokenMaxAge);
+        if (!due || now < _rotateRetryAt)
+        {
+            return id;
+        }
+
+        try
+        {
+            var r = await _api.RotateTokenAsync(s.ControlPlaneUrl, id.Token, ct).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(r.ConnectorToken))
+            {
+                throw new ConnectorHttpException(200, null, null, null, "no token in rotate response");
+            }
+
+            id = _identity = id with { Token = r.ConnectorToken };
+            _ids.Save(id);
+            _rotateRetryAt = default;
+            _log.LogInformation("connector token rotated");
+        }
+        catch (ConnectorHttpException e)
+        {
+            _rotateRetryAt = now + (e.RetryAfter is { } ra && ra > RotateRetry ? ra : RotateRetry);
+            _log.LogWarning("connector token rotation failed ({Status} {Error}); will retry", e.Status, e.Error);
+        }
+
+        return id;
     }
 
     private TimeSpan Failed(ConnectorHttpException e)

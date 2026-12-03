@@ -31,6 +31,11 @@ public sealed class StatusBoard
 
         public string? EntitlementReason { get; init; }
 
+        /// <summary>Gets the operator hold shown to the Jellyfin admin (null when not suspended).</summary>
+        public string? SuspensionMessage { get; init; }
+
+        public string? SuspensionReason { get; init; }
+
         public string? Until { get; init; }
 
         public string? AccountEmail { get; init; }

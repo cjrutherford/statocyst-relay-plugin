@@ -105,7 +105,8 @@
         past_due_grace_expired: 'The last payment failed and the grace period has ended.',
         inactive: 'The subscription is not active.',
         unlinked: 'This server was unlinked from the account.',
-        unknown_token: 'This server is no longer known to Statocyst Relay.'
+        unknown_token: 'This server is no longer known to Statocyst Relay.',
+        suspended: 'The relay is paused by the operator for this server or account.'
       };
 
       // Jellyfin serialises plugin JSON as PascalCase (older builds: camelCase); read both.
@@ -159,7 +160,7 @@
           renderCountdown();
         }
         if (notEntitled) {
-          $('#NotEntitledReason').textContent = REASONS[st.entitlementReason] || ('Reason: ' + (st.entitlementReason || 'unknown') + '.');
+          $('#NotEntitledReason').textContent = st.suspensionMessage || REASONS[st.entitlementReason] || ('Reason: ' + (st.entitlementReason || 'unknown') + '.');
           safeHref($('#BillingLink'), st.billingUrl);
         }
         if (working) {
