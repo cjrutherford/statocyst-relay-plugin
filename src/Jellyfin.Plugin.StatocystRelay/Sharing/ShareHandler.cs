@@ -365,7 +365,7 @@ internal sealed class ShareHandler : IRequestInterceptor
     private string OpenUrl(string itemId, HttpHead req)
     {
         var host = _publicHost() ?? NormalizeHost(req.Get("Host")) ?? string.Empty;
-        return OpenLink(itemId, host);
+        return OpenLink(itemId, PublicHost.Split(host).Host.ToLowerInvariant()); // the app's deep link carries a bare hostname (no port)
     }
 
     /// <summary>Formats the deep link.</summary>
