@@ -61,7 +61,7 @@ public sealed class RelayService : ITunnelRunner
             Interceptor = new ShareHandler(
                 _svc.Shares,
                 _media,
-                new JellyfinShareAuthorizer(() => Plugin.Instance?.Configuration.JellyfinUrl ?? cfg.JellyfinUrl),
+                new JellyfinShareAuthorizer(() => Plugin.Instance?.Configuration.JellyfinUrl ?? cfg.JellyfinUrl, _log),
                 () => Plugin.Instance?.Configuration.AllowSongSharing ?? true,
                 () => _publicHost,
                 upstream.AbsolutePath,

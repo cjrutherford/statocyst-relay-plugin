@@ -57,7 +57,13 @@ public sealed class JellyfinShareAuthorizer : IShareAuthorizer
 
     /// <summary>Initializes a new instance of the <see cref="JellyfinShareAuthorizer"/> class.</summary>
     /// <param name="baseUrl">Jellyfin's local URL (with base path, no trailing slash).</param>
-    public JellyfinShareAuthorizer(Func<string> baseUrl) => _baseUrl = baseUrl;
+    public JellyfinShareAuthorizer(Func<string> baseUrl, Microsoft.Extensions.Logging.ILogger? log = null)
+    {
+        _baseUrl = baseUrl;
+        _log = log;
+    }
+
+    private readonly Microsoft.Extensions.Logging.ILogger? _log;
 
     /// <inheritdoc />
     public async Task<ShareAuthResult?> AuthorizeAsync(string embyToken, string itemId, CancellationToken ct)
@@ -66,6 +72,7 @@ public sealed class JellyfinShareAuthorizer : IShareAuthorizer
         using var me = await SendAsync(baseUrl + "/Users/Me", embyToken, ct).ConfigureAwait(false);
         if (!me.IsSuccessStatusCode)
         {
+            _log?.LogWarning("Share access check: /Users/Me returned {Status}", (int)me.StatusCode);
             return null;
         }
 
@@ -83,6 +90,7 @@ public sealed class JellyfinShareAuthorizer : IShareAuthorizer
         using var items = await SendAsync($"{baseUrl}/Items?ids={Uri.EscapeDataString(itemId)}&userId={Uri.EscapeDataString(userId)}&Recursive=true", embyToken, ct).ConfigureAwait(false);
         if (!items.IsSuccessStatusCode)
         {
+            _log?.LogWarning("Share access check: /Items returned {Status}", (int)items.StatusCode);
             return null;
         }
 
@@ -112,7 +120,8 @@ public sealed class JellyfinShareAuthorizer : IShareAuthorizer
     private static Task<HttpResponseMessage> SendAsync(string url, string token, CancellationToken ct)
     {
         var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.TryAddWithoutValidation("X-Emby-Token", token);
+        // the Authorization scheme works on every Jellyfin version; the legacy X-Emby-Token header is not honoured on 12.x
+        req.Headers.TryAddWithoutValidation("Authorization", "MediaBrowser Client=\"StatocystRelay\", Device=\"relay\", DeviceId=\"statocyst-relay\", Version=\"1\", Token=\"" + token.Replace("\"", string.Empty) + "\"");
         return Http.SendAsync(req, ct);
     }
 }
