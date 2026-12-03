@@ -15,6 +15,7 @@ public sealed class RelayServices
         var dir = Dir = Path.Combine(paths.DataPath, "statocyst-relay");
         Store = CertStore.Open(dir);
         Ca = DeviceCa.Open(dir);
+        Store.SetClientCa(Ca.CaCertDer);
         Devices = DeviceRegistry.Open(dir);
         Shares = ShareStore.Open(dir);
         Codes = new PairingCodeManager { RequireArming = true };

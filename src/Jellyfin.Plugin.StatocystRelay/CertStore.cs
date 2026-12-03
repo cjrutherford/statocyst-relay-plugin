@@ -20,12 +20,42 @@ public sealed class CertStore
     private X509Certificate2? _leaf;
     private SslStreamCertificateContext? _ctx;
     private List<byte[]> _chainDer = new();
+    private SslCertificateTrust? _clientTrust;
+    private X509Certificate2Collection _intermediates = new();
 
     private CertStore(string dir, ECDsa key)
     {
         _dir = dir;
         _key = key;
     }
+
+    /// <summary>
+    /// Makes the TLS server name the device CA in its CertificateRequest ("acceptable CA names"). Browsers then offer only client
+    /// certificates issued by that CA and stay silent for everyone else, so an unrelated certificate never triggers a picker on a share
+    /// link. Only the CA's subject DN is sent; it is validated separately in the handshake callback, so this is a hint, not a gate.
+    /// </summary>
+    /// <param name="caDer">The device CA certificate (DER).</param>
+    public void SetClientCa(byte[] caDer)
+    {
+        var col = new X509Certificate2Collection();
+        col.Add(X509CertificateLoader_LoadDer(caDer));
+        var trust = SslCertificateTrust.CreateForX509Collection(col, sendTrustInHandshake: true);
+        lock (_gate)
+        {
+            _clientTrust = trust;
+            if (_leaf is not null)
+            {
+                _ctx = SslStreamCertificateContext.Create(_leaf, _intermediates, offline: true, trust);
+            }
+        }
+    }
+
+    private static X509Certificate2 X509CertificateLoader_LoadDer(byte[] der) =>
+#if NET9_0_OR_GREATER
+        X509CertificateLoader.LoadCertificate(der);
+#else
+        new X509Certificate2(der);
+#endif
 
     /// <summary>Gets the TLS context for new streams (null until a certificate has been installed).</summary>
     public SslStreamCertificateContext? Context
@@ -142,10 +172,18 @@ public sealed class CertStore
 
         using var withKey = leaf.CopyWithPrivateKey(_key);
         var loaded = Pfx.Load(withKey.Export(X509ContentType.Pfx)); // persisted-key form that SslStream accepts everywhere
-        var ctx = SslStreamCertificateContext.Create(loaded, new X509Certificate2Collection(certs.Skip(1).ToArray()), offline: true);
+        var inter = new X509Certificate2Collection(certs.Skip(1).ToArray());
+        SslCertificateTrust? trust;
+        lock (_gate)
+        {
+            trust = _clientTrust;
+        }
+
+        var ctx = SslStreamCertificateContext.Create(loaded, inter, offline: true, trust);
         lock (_gate)
         {
             _leaf = loaded;
+            _intermediates = inter;
             _ctx = ctx;
             _chainDer = certs.Select(c => c.RawData).ToList();
         }
@@ -185,10 +223,17 @@ public sealed class CertStore
         req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
         using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5));
         var loaded = Pfx.Load(cert.Export(X509ContentType.Pfx));
-        var ctx = SslStreamCertificateContext.Create(loaded, null, offline: true);
+        SslCertificateTrust? trust;
+        lock (_gate)
+        {
+            trust = _clientTrust;
+        }
+
+        var ctx = SslStreamCertificateContext.Create(loaded, null, offline: true, trust);
         lock (_gate)
         {
             _leaf = loaded;
+            _intermediates = new X509Certificate2Collection();
             _ctx = ctx;
             _chainDer = new List<byte[]> { cert.RawData };
         }

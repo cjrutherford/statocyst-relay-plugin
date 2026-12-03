@@ -12,11 +12,19 @@ namespace Jellyfin.Plugin.StatocystRelay.Sharing;
 /// <summary>What the share handler needs from the media server: the transcoded audio and cover art of one item.</summary>
 public interface IShareMedia
 {
-    /// <summary>Gets (creating it if needed) a seekable AAC/MP4 file for the item. Null when the item is gone or not audio.</summary>
+    /// <summary>
+    /// Gets the audio for an item, starting the transcode if needed, without waiting for it to finish: either the complete cached file,
+    /// or a file that is still growing (fragmented MP4) once its first bytes exist. Null when the item is gone or not audio.
+    /// </summary>
     /// <param name="itemId">Item id (32 hex).</param>
     /// <param name="ct">Cancellation of this waiter (the transcode itself carries on).</param>
-    /// <returns>Path of a complete file.</returns>
-    Task<string?> GetAudioAsync(string itemId, CancellationToken ct);
+    /// <returns>The audio source; dispose it when the reader is done.</returns>
+    Task<ShareAudio?> OpenAudioAsync(string itemId, CancellationToken ct);
+
+    /// <summary>Gets a value indicating whether the complete, seekable cache file exists for the item.</summary>
+    /// <param name="itemId">Item id.</param>
+    /// <returns>True when ranges can be served.</returns>
+    bool IsCached(string itemId);
 
     /// <summary>Starts the transcode in the background without waiting for it.</summary>
     /// <param name="itemId">Item id.</param>
@@ -27,6 +35,70 @@ public interface IShareMedia
     /// <param name="ct">Cancellation.</param>
     /// <returns>JPEG bytes.</returns>
     Task<byte[]?> GetArtAsync(string itemId, CancellationToken ct);
+}
+
+/// <summary>An audio file for a share: complete (<see cref="Completion"/> null) or still being written.</summary>
+public sealed class ShareAudio : IDisposable
+{
+    private readonly IDisposable? _lease;
+
+    /// <summary>Initializes a new instance of the <see cref="ShareAudio"/> class.</summary>
+    /// <param name="path">File path.</param>
+    /// <param name="completion">Null for a complete file; otherwise completes (true = finished and the file is whole) when the writer ends.</param>
+    /// <param name="lease">Released on dispose; tells the producer that a reader is gone.</param>
+    public ShareAudio(string path, Task<bool>? completion, IDisposable? lease = null)
+    {
+        Path = path;
+        Completion = completion;
+        _lease = lease;
+    }
+
+    /// <summary>Gets the file path.</summary>
+    public string Path { get; }
+
+    /// <summary>Gets the writer's completion, or null when the file is complete and seekable.</summary>
+    public Task<bool>? Completion { get; }
+
+    /// <inheritdoc />
+    public void Dispose() => _lease?.Dispose();
+}
+
+/// <summary>Reads a file that another process is still appending to.</summary>
+public static class GrowingFile
+{
+    /// <summary>
+    /// Copies the file to <paramref name="dst"/> as it grows and returns when the writer has finished and everything was read.
+    /// A byte range cannot be served from such a file because its final length is unknown, so callers answer 200 without Content-Length.
+    /// </summary>
+    /// <param name="fs">Open file (shared read/write/delete).</param>
+    /// <param name="completion">Writer completion; true when the file is whole.</param>
+    /// <param name="dst">Destination.</param>
+    /// <param name="poll">How long to wait for more data between reads.</param>
+    /// <param name="ct">Cancellation (the client went away).</param>
+    /// <returns>True when the writer finished successfully and every byte was copied.</returns>
+    public static async Task<bool> TailAsync(FileStream fs, Task<bool> completion, Stream dst, TimeSpan poll, CancellationToken ct)
+    {
+        var buf = new byte[64 * 1024];
+        while (true)
+        {
+            // order matters: note completion first, then read, so a read that sees EOF after completion has seen the final bytes
+            bool done = completion.IsCompleted;
+            int n = await fs.ReadAsync(buf, ct).ConfigureAwait(false);
+            if (n > 0)
+            {
+                await dst.WriteAsync(buf.AsMemory(0, n), ct).ConfigureAwait(false);
+                continue;
+            }
+
+            if (done)
+            {
+                return await completion.ConfigureAwait(false);
+            }
+
+            await Task.WhenAny(completion, Task.Delay(poll, ct)).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }
+    }
 }
 
 /// <summary>Result of checking that a Jellyfin user may see an item.</summary>
@@ -130,17 +202,27 @@ public sealed class JellyfinShareAuthorizer : IShareAuthorizer
 /// Produces the shared audio with Jellyfin's own ffmpeg: one complete 192 kbps AAC .m4a per item (faststart, so browsers can seek),
 /// cached on disk. Running ffmpeg directly means no loopback request to Jellyfin and no API key owned by the plugin; the access check
 /// already happened when the share was created.
+/// <para>
+/// Playback starts before the transcode ends. One ffmpeg process per item (so per share) writes two outputs from the same decode:
+/// a fragmented MP4 (about one second per fragment) that can be played while it grows, and the faststart MP4 that becomes the cache.
+/// While the cache is incomplete the stream is served from the growing fragmented file as a plain 200 without Content-Length and with
+/// <c>Accept-Ranges: none</c>: its final size is unknown, and a guessed size would break players. Once the cache exists every request
+/// gets proper 206 ranges, and the player page swaps to it (see player.js). At most two ffmpeg processes run at once; a transcode with
+/// no reader for <see cref="IdleKill"/> is killed, and every transcode has a hard time limit.
+/// </para>
 /// </summary>
 public sealed class JellyfinShareMedia : IShareMedia
 {
     private const int ArtWidth = 512;
     private static readonly TimeSpan CacheTtl = TimeSpan.FromDays(2);
+    private static readonly TimeSpan TranscodeLimit = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan IdleKill = TimeSpan.FromSeconds(60);
 
     private readonly ILibraryManager _library;
     private readonly IMediaEncoder _encoder;
     private readonly string _dir;
     private readonly ILogger _log;
-    private readonly ConcurrentDictionary<string, Lazy<Task<string?>>> _jobs = new();
+    private readonly ConcurrentDictionary<string, TranscodeJob> _jobs = new();
     private readonly ConcurrentDictionary<string, byte> _noArt = new();
     private readonly SemaphoreSlim _slots = new(2, 2);
 
@@ -160,33 +242,172 @@ public sealed class JellyfinShareMedia : IShareMedia
     }
 
     /// <inheritdoc />
-    public void Prefetch(string itemId) => _ = GetAudioAsync(itemId, CancellationToken.None);
+    public void Prefetch(string itemId)
+    {
+        if (Guid.TryParseExact(itemId, "N", out var guid) && !File.Exists(FinalPath(itemId)))
+        {
+            GetOrStart(guid, itemId);
+        }
+    }
 
     /// <inheritdoc />
-    public async Task<string?> GetAudioAsync(string itemId, CancellationToken ct)
+    public bool IsCached(string itemId) => Guid.TryParseExact(itemId, "N", out _) && File.Exists(FinalPath(itemId));
+
+    /// <inheritdoc />
+    public async Task<ShareAudio?> OpenAudioAsync(string itemId, CancellationToken ct)
     {
         if (!Guid.TryParseExact(itemId, "N", out var guid))
         {
             return null;
         }
 
-        var final = Path.Combine(_dir, itemId + ".m4a");
+        var final = FinalPath(itemId);
         if (File.Exists(final))
         {
-            return final;
+            return new ShareAudio(final, null);
         }
 
-        var job = _jobs.GetOrAdd(itemId, _ => new Lazy<Task<string?>>(() => Task.Run(() => TranscodeAsync(guid, itemId, final))));
+        var job = GetOrStart(guid, itemId);
+        var lease = job.Attach();
         try
         {
-            return await job.Value.WaitAsync(ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (job.Value.IsCompleted)
+            // wait for the first bytes of the growing file (or the end of the job)
+            while (true)
             {
-                _jobs.TryRemove(itemId, out _);
+                if (File.Exists(final))
+                {
+                    lease.Dispose();
+                    return new ShareAudio(final, null);
+                }
+
+                if (job.Done.IsCompleted)
+                {
+                    lease.Dispose();
+                    return null; // failed, and no cache file appeared
+                }
+
+                if (job.HasData())
+                {
+                    return new ShareAudio(job.LivePath, job.Done, lease);
+                }
+
+                await Task.WhenAny(job.Done, Task.Delay(50, ct)).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
             }
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
+    private string FinalPath(string itemId) => Path.Combine(_dir, itemId + ".m4a");
+
+    private TranscodeJob GetOrStart(Guid guid, string itemId)
+    {
+        var job = _jobs.GetOrAdd(itemId, _ => new TranscodeJob(FinalPath(itemId)));
+        job.EnsureStarted(() => TranscodeAsync(guid, itemId, job));
+        return job;
+    }
+
+    /// <summary>One running transcode: its output files, readers and completion.</summary>
+    private sealed class TranscodeJob
+    {
+        private readonly object _gate = new();
+        private readonly TaskCompletionSource<bool> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool _started;
+        private int _readers;
+        private long _lastActivity = Environment.TickCount64;
+
+        public TranscodeJob(string final)
+        {
+            LivePath = final + ".live.part.m4a";
+            PartPath = final + ".part.m4a";
+        }
+
+        public string LivePath { get; }
+
+        public string PartPath { get; }
+
+        public Task<bool> Done => _done.Task;
+
+        public bool Idle(TimeSpan grace)
+        {
+            lock (_gate)
+            {
+                return _readers == 0 && Environment.TickCount64 - _lastActivity > grace.TotalMilliseconds;
+            }
+        }
+
+        public bool HasData()
+        {
+            try
+            {
+                return new FileInfo(LivePath) is { Exists: true, Length: > 0 };
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
+
+        public IDisposable Attach()
+        {
+            lock (_gate)
+            {
+                _readers++;
+                _lastActivity = Environment.TickCount64;
+            }
+
+            return new Lease(this);
+        }
+
+        public void EnsureStarted(Func<Task<bool>> run)
+        {
+            lock (_gate)
+            {
+                if (_started)
+                {
+                    return;
+                }
+
+                _started = true;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                bool ok = false;
+                try
+                {
+                    ok = await run().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                }
+                finally
+                {
+                    _done.TrySetResult(ok);
+                }
+            });
+        }
+
+        private void Detach()
+        {
+            lock (_gate)
+            {
+                _readers--;
+                _lastActivity = Environment.TickCount64;
+            }
+        }
+
+        private sealed class Lease : IDisposable
+        {
+            private TranscodeJob? _job;
+
+            public Lease(TranscodeJob job) => _job = job;
+
+            public void Dispose() => Interlocked.Exchange(ref _job, null)?.Detach();
         }
     }
 
@@ -241,41 +462,61 @@ public sealed class JellyfinShareMedia : IShareMedia
         return await File.ReadAllBytesAsync(cached, ct).ConfigureAwait(false);
     }
 
-    private async Task<string?> TranscodeAsync(Guid guid, string itemId, string final)
+    private async Task<bool> TranscodeAsync(Guid guid, string itemId, TranscodeJob job)
     {
-        var item = _library.GetItemById(guid);
-        var src = item?.Path;
-        if (item is null || item is not MediaBrowser.Controller.Entities.Audio.Audio || string.IsNullOrEmpty(src) || !File.Exists(src))
-        {
-            return null;
-        }
-
-        await _slots.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (File.Exists(final))
+            var item = _library.GetItemById(guid);
+            var src = item?.Path;
+            if (item is null || item is not MediaBrowser.Controller.Entities.Audio.Audio || string.IsNullOrEmpty(src) || !File.Exists(src))
             {
-                return final;
+                return false;
             }
 
-            var tmp = final + ".part.m4a";
-            var ok = await RunFfmpegAsync(new[] { "-nostdin", "-v", "error", "-y", "-i", src, "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4", tmp }, TimeSpan.FromMinutes(15)).ConfigureAwait(false);
-            if (!ok || !File.Exists(tmp))
+            var final = FinalPath(itemId);
+            await _slots.WaitAsync().ConfigureAwait(false);
+            try
             {
-                TryDelete(tmp);
-                return null;
-            }
+                if (File.Exists(final))
+                {
+                    return true;
+                }
 
-            File.Move(tmp, final, overwrite: true);
-            return final;
+                // Two outputs from one decode: the fragmented file is playable while it grows, the faststart file is the cache.
+                var args = new List<string> { "-nostdin", "-v", "error", "-y", "-i", src, "-vn", "-sn", "-dn", "-map_metadata", "-1" };
+                args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", "192k", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-frag_duration", "1000000", job.LivePath });
+                args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", "192k", "-f", "mp4", "-movflags", "+faststart", job.PartPath });
+                var ok = await RunFfmpegAsync(args.ToArray(), TranscodeLimit, job).ConfigureAwait(false);
+                if (!ok || !File.Exists(job.PartPath))
+                {
+                    TryDelete(job.PartPath);
+                    return false;
+                }
+
+                File.Move(job.PartPath, final, overwrite: true);
+                return true;
+            }
+            finally
+            {
+                _slots.Release();
+                _jobs.TryRemove(itemId, out _);
+                if (!File.Exists(final))
+                {
+                    TryDelete(job.PartPath);
+                }
+
+                // readers that already hold the live file keep reading it (the handle survives the delete)
+                TryDelete(job.LivePath);
+            }
         }
-        finally
+        catch (Exception ex)
         {
-            _slots.Release();
+            _log.LogWarning("share transcode failed: {Msg}", ex.Message);
+            return false;
         }
     }
 
-    private async Task<bool> RunFfmpegAsync(string[] args, TimeSpan timeout)
+    private async Task<bool> RunFfmpegAsync(string[] args, TimeSpan timeout, TranscodeJob? job = null)
     {
         var exe = string.IsNullOrEmpty(_encoder.EncoderPath) ? "ffmpeg" : _encoder.EncoderPath;
         var psi = new ProcessStartInfo(exe) { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
@@ -295,6 +536,21 @@ public sealed class JellyfinShareMedia : IShareMedia
             using var cts = new CancellationTokenSource(timeout);
             var err = p.StandardError.ReadToEndAsync();
             _ = p.StandardOutput.ReadToEndAsync();
+            // a transcode nobody is reading (and nobody asked for) any more is stopped
+            using var watch = job is null ? null : new Timer(_ =>
+            {
+                if (job.Idle(IdleKill))
+                {
+                    _log.LogInformation("share ffmpeg stopped: no reader");
+                    try
+                    {
+                        cts.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
+            }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
             try
             {
                 await p.WaitForExitAsync(cts.Token).ConfigureAwait(false);
@@ -309,7 +565,7 @@ public sealed class JellyfinShareMedia : IShareMedia
                 {
                 }
 
-                _log.LogWarning("share ffmpeg timed out");
+                _log.LogWarning("share ffmpeg stopped (timeout or no reader)");
                 return false;
             }
 

@@ -172,7 +172,7 @@ internal sealed class ShareHandler : IRequestInterceptor
 
                 if (session)
                 {
-                    return await Send(client, req, 204, "No Content", null, null, ct).ConfigureAwait(false); // already playing: idempotent
+                    return await Send(client, req, 204, "No Content", null, null, ct, extra: new() { ["X-Statocyst-Open"] = OpenUrl(share.ItemId, req) }).ConfigureAwait(false); // already playing: idempotent
                 }
 
                 var consumed = _store.TryConsume(token);
@@ -185,7 +185,7 @@ internal sealed class ShareHandler : IRequestInterceptor
                 var cookie = _store.StartSession(consumed.Id);
                 _media.Prefetch(consumed.ItemId);
                 var max = (int)ShareLimits.SessionLifetime.TotalSeconds;
-                return await Send(client, req, 204, "No Content", null, null, ct, extra: new() { ["Set-Cookie"] = $"{CookiePrefix}{consumed.Id}={cookie}; Path=/s/; Max-Age={max}; HttpOnly; Secure; SameSite=Strict" }).ConfigureAwait(false);
+                return await Send(client, req, 204, "No Content", null, null, ct, extra: new() { ["Set-Cookie"] = $"{CookiePrefix}{consumed.Id}={cookie}; Path=/s/; Max-Age={max}; HttpOnly; Secure; SameSite=Strict", ["X-Statocyst-Open"] = OpenUrl(consumed.ItemId, req) }).ConfigureAwait(false);
 
             case "stream":
                 if (req.Method is not ("GET" or "HEAD"))
@@ -200,6 +200,20 @@ internal sealed class ShareHandler : IRequestInterceptor
                 }
 
                 return await StreamAsync(client, req, share.ItemId, head, ct).ConfigureAwait(false);
+
+            case "status":
+                if (req.Method is not ("GET" or "HEAD"))
+                {
+                    return await Text(client, req, 405, "Method Not Allowed", "Method not allowed", ct).ConfigureAwait(false);
+                }
+
+                if (!session)
+                {
+                    return await Gone(client, req, ct).ConfigureAwait(false);
+                }
+
+                // seekable: the complete cache file exists, so Range requests work (until then the stream is live-only)
+                return await Json(client, req, 200, "OK", new { seekable = _media.IsCached(share.ItemId) }, ct).ConfigureAwait(false);
 
             case "art":
                 if (req.Method is not ("GET" or "HEAD"))
@@ -224,12 +238,61 @@ internal sealed class ShareHandler : IRequestInterceptor
 
     private async Task<InterceptResult> StreamAsync(Stream client, HttpHead req, string itemId, bool head, CancellationToken ct)
     {
-        var file = await _media.GetAudioAsync(itemId, ct).ConfigureAwait(false);
-        if (file is null || !File.Exists(file))
+        using var audio = await _media.OpenAudioAsync(itemId, ct).ConfigureAwait(false);
+        if (audio is null || !File.Exists(audio.Path))
         {
             return await Text(client, req, 404, "Not Found", "Audio unavailable", ct).ConfigureAwait(false);
         }
 
+        FileStream fs;
+        try
+        {
+            fs = new FileStream(audio.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024, useAsync: true);
+        }
+        catch (FileNotFoundException)
+        {
+            // the transcode finished between the check and the open: the cache file is there now
+            using var again = await _media.OpenAudioAsync(itemId, ct).ConfigureAwait(false);
+            return again is null || again.Completion is not null ? await Text(client, req, 404, "Not Found", "Audio unavailable", ct).ConfigureAwait(false) : await ServeFileAsync(client, req, again.Path, head, ct).ConfigureAwait(false);
+        }
+
+        await using (fs)
+        {
+            if (audio.Completion is { } writing)
+            {
+                return await ServeLiveAsync(client, fs, writing, head, ct).ConfigureAwait(false);
+            }
+        }
+
+        return await ServeFileAsync(client, req, audio.Path, head, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The transcode is still running: stream the fragmented file as it grows. No Content-Length and no ranges (the size is unknown), so
+    /// even a Range probe such as Safari's <c>bytes=0-1</c> gets a 200 that starts playing at once; the connection closes at the end.
+    /// </summary>
+    private static async Task<InterceptResult> ServeLiveAsync(Stream client, FileStream fs, Task<bool> writing, bool head, CancellationToken ct)
+    {
+        var h = new List<KeyValuePair<string, string>>
+        {
+            new("Content-Type", "audio/mp4"),
+            new("Accept-Ranges", "none"),
+            new("Cache-Control", "private, no-store"),
+            new("Content-Disposition", "inline"),
+        };
+        AddSecurityHeaders(h);
+        await client.WriteAsync(Head(200, "OK", h, close: true), ct).ConfigureAwait(false);
+        if (!head)
+        {
+            await GrowingFile.TailAsync(fs, writing, client, TimeSpan.FromMilliseconds(100), ct).ConfigureAwait(false);
+        }
+
+        await client.FlushAsync(ct).ConfigureAwait(false);
+        return InterceptResult.Close;
+    }
+
+    private async Task<InterceptResult> ServeFileAsync(Stream client, HttpHead req, string file, bool head, CancellationToken ct)
+    {
         await using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024, useAsync: true);
         long len = fs.Length;
         var range = ParseRange(req.Get("Range"), len, out bool unsatisfiable);
@@ -279,6 +342,19 @@ internal sealed class ShareHandler : IRequestInterceptor
         await client.FlushAsync(ct).ConfigureAwait(false);
         return InterceptResult.KeepAlive;
     }
+
+    /// <summary>Builds the deep link that opens the track in the Statocyst app: <c>statocyst://track/{itemId}?host={relayHost}</c>.</summary>
+    private string OpenUrl(string itemId, HttpHead req)
+    {
+        var host = _publicHost() ?? NormalizeHost(req.Get("Host")) ?? string.Empty;
+        return OpenLink(itemId, host);
+    }
+
+    /// <summary>Formats the deep link.</summary>
+    /// <param name="itemId">Jellyfin item id (32 hex).</param>
+    /// <param name="host">The relay's public tunnel hostname.</param>
+    /// <returns>The link.</returns>
+    internal static string OpenLink(string itemId, string host) => $"statocyst://track/{itemId}?host={Uri.EscapeDataString(host)}";
 
     /// <summary>Parses a single byte range. Multiple ranges are ignored (full response).</summary>
     /// <param name="header">Range header value.</param>
@@ -560,8 +636,9 @@ internal sealed class ShareHandler : IRequestInterceptor
         var og = mode == "tap"
             ? $"<meta property=\"og:type\" content=\"music.song\">\n<meta property=\"og:title\" content=\"{title}\">\n<meta property=\"og:description\" content=\"{(artist.Length > 0 ? artist + " - " : string.Empty)}Shared with Statocyst\">\n<meta property=\"og:image\" content=\"https://{WebUtility.HtmlEncode(host)}{baseUrl}/art\">\n<meta name=\"twitter:card\" content=\"summary\">"
             : string.Empty;
-        // TODO: agree the statocyst:// scheme with the apps. The item id is only handed to someone who already started playing.
-        var open = mode == "player" ? $"statocyst://track/{share.ItemId}" : "statocyst://";
+        // The item id is only handed to someone whose session already consumed the share (player mode); the tap page and its
+        // OpenGraph preview never carry it. Navigation to a custom scheme is not governed by the CSP fetch directives.
+        var open = mode == "player" ? WebUtility.HtmlEncode(OpenLink(share.ItemId, host)) : string.Empty;
         var html = Encoding.UTF8.GetString(Asset("player.html"))
             .Replace("{{OG}}", og, StringComparison.Ordinal)
             .Replace("{{MODE}}", mode, StringComparison.Ordinal)
@@ -571,7 +648,8 @@ internal sealed class ShareHandler : IRequestInterceptor
             .Replace("{{MESSAGE}}", string.Empty, StringComparison.Ordinal)
             .Replace("{{BUTTON}}", mode == "tap" ? "Tap to play" : "Play", StringComparison.Ordinal)
             .Replace("{{GET_URL}}", ShareLimits.GetStatocystUrl, StringComparison.Ordinal)
-            .Replace("{{OPEN_URL}}", open, StringComparison.Ordinal);
+            .Replace("{{OPEN_URL}}", open, StringComparison.Ordinal)
+            .Replace("{{OPEN_HIDDEN}}", open.Length == 0 ? " hidden" : string.Empty, StringComparison.Ordinal);
         return await Send(client, req, 200, "OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(html), ct).ConfigureAwait(false);
     }
 
@@ -586,7 +664,8 @@ internal sealed class ShareHandler : IRequestInterceptor
             .Replace("{{MESSAGE}}", "This link has been used or has expired.", StringComparison.Ordinal)
             .Replace("{{BUTTON}}", "Play", StringComparison.Ordinal)
             .Replace("{{GET_URL}}", ShareLimits.GetStatocystUrl, StringComparison.Ordinal)
-            .Replace("{{OPEN_URL}}", "statocyst://", StringComparison.Ordinal);
+            .Replace("{{OPEN_URL}}", string.Empty, StringComparison.Ordinal)
+            .Replace("{{OPEN_HIDDEN}}", " hidden", StringComparison.Ordinal);
         return await Send(client, req, 404, "Not Found", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(html), ct).ConfigureAwait(false);
     }
 

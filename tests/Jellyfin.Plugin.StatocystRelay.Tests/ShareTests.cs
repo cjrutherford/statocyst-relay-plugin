@@ -173,7 +173,14 @@ public class ShareHandlerTests
 
         public void Prefetch(string itemId) => Prefetched++;
 
-        public Task<string?> GetAudioAsync(string itemId, CancellationToken ct) => Task.FromResult(File);
+        public TaskCompletionSource<bool>? Writing { get; set; }
+
+        public bool Cached { get; set; } = true;
+
+        public bool IsCached(string itemId) => Cached;
+
+        public Task<ShareAudio?> OpenAudioAsync(string itemId, CancellationToken ct) =>
+            Task.FromResult<ShareAudio?>(File is null ? null : new ShareAudio(File, Writing?.Task));
 
         public Task<byte[]?> GetArtAsync(string itemId, CancellationToken ct) => Task.FromResult<byte[]?>(null);
     }
@@ -268,6 +275,8 @@ public class ShareHandlerTests
             var g = await rig.Send("GET", "/s/" + token, null);
             Assert.Contains("200 OK", g.Head);
             Assert.Contains("data-mode=\"tap\"", g.Text);
+            Assert.DoesNotContain("statocyst://track", g.Text); // the item id is never on the tap page or its preview
+            Assert.DoesNotContain(ItemId, g.Text);
             Assert.Contains("og:title", g.Text);
             Assert.Contains("Tone &lt;b&gt;", g.Text); // escaped
             Assert.DoesNotContain("/stream\"", g.Text.Replace("data-base", string.Empty)); // no media URL in the page itself
@@ -315,6 +324,41 @@ public class ShareHandlerTests
     }
 
     [Fact]
+    public async Task Stream_while_transcoding_is_live_200_and_ranges_return_after_completion()
+    {
+        var rig = new Rig();
+        var file = Path.GetTempFileName();
+        File.WriteAllBytes(file, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
+        rig.Media.File = file;
+        rig.Media.Writing = new TaskCompletionSource<bool>();
+        rig.Media.Cached = false;
+        var token = await rig.CreateToken();
+        var p = await rig.Send("POST", $"/s/{token}/play", null, Play());
+        var cookie = System.Text.RegularExpressions.Regex.Match(p.Head, @"Set-Cookie: (sc_[0-9a-f]{32}=[A-Za-z0-9_-]{43})").Groups[1].Value;
+
+        var st = await rig.Send("GET", $"/s/{token}/status", null, new[] { "Cookie: " + cookie });
+        Assert.Contains("\"seekable\":false", st.Text);
+
+        // Safari's probe: a Range request is answered with a plain 200 that does not wait for the transcode
+        rig.Media.Writing.SetResult(true);
+        var live = await rig.Send("GET", $"/s/{token}/stream", null, new[] { "Cookie: " + cookie, "Range: bytes=0-1" });
+        Assert.Contains("200 OK", live.Head);
+        Assert.Contains("Accept-Ranges: none", live.Head);
+        Assert.DoesNotContain("Content-Length", live.Head);
+        Assert.Contains("Connection: close", live.Head);
+        Assert.Equal(InterceptResult.Close, live.R);
+        Assert.Equal(10, Encoding.Latin1.GetBytes(live.Text).Length);
+
+        rig.Media.Writing = null;
+        rig.Media.Cached = true;
+        var range = await rig.Send("GET", $"/s/{token}/stream", null, new[] { "Cookie: " + cookie, "Range: bytes=2-3" });
+        Assert.Contains("206 Partial Content", range.Head);
+        Assert.Contains("Content-Range: bytes 2-3/10", range.Head);
+        var st2 = await rig.Send("GET", $"/s/{token}/status", null, new[] { "Cookie: " + cookie });
+        Assert.Contains("\"seekable\":true", st2.Text);
+    }
+
+    [Fact]
     public async Task Cookie_session_shows_player_and_streams_ranges_only_for_its_own_share()
     {
         var rig = new Rig();
@@ -332,6 +376,8 @@ public class ShareHandlerTests
 
         var page = await rig.Send("GET", "/s/" + t1, null, new[] { "Cookie: " + cookie });
         Assert.Contains("data-mode=\"player\"", page.Text);
+        Assert.Contains($"href=\"statocyst://track/{ItemId}?host={Host}\"", page.Text); // deep link only in player mode
+        Assert.Contains($"X-Statocyst-Open: statocyst://track/{ItemId}?host={Host}", p.Head);
 
         var range = await rig.Send("GET", $"/s/{t1}/stream", null, new[] { "Cookie: " + cookie, "Range: bytes=10-19" });
         Assert.Contains("206 Partial Content", range.Head);
@@ -410,5 +456,50 @@ public class ShareHandlerTests
         }
 
         Assert.Contains("429", (await rig.Send("GET", "/s/" + bad, null)).Head);
+    }
+}
+
+public class ShareLiveStreamTests
+{
+    [Fact]
+    public void Open_link_escapes_the_host()
+    {
+        Assert.Equal("statocyst://track/abc?host=a.b%3A8443", ShareHandler.OpenLink("abc", "a.b:8443"));
+    }
+
+    [Fact]
+    public async Task Growing_file_is_tailed_until_the_writer_finishes()
+    {
+        var path = Path.GetTempFileName();
+        var done = new TaskCompletionSource<bool>();
+        await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var sink = new MemoryStream();
+        var tail = GrowingFile.TailAsync(fs, done.Task, sink, TimeSpan.FromMilliseconds(10), CancellationToken.None);
+        await using (var w = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+        {
+            await w.WriteAsync(new byte[] { 1, 2, 3 });
+            await w.FlushAsync();
+            await Task.Delay(60);
+            Assert.False(tail.IsCompleted);
+            await w.WriteAsync(new byte[] { 4, 5 });
+            await w.FlushAsync();
+        }
+
+        done.SetResult(true);
+        Assert.True(await tail.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, sink.ToArray()); // bytes written just before completion are not lost
+    }
+
+    [Fact]
+    public async Task Tail_reports_a_failed_writer_and_stops_on_cancel()
+    {
+        var path = Path.GetTempFileName();
+        File.WriteAllBytes(path, new byte[] { 9 });
+        await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        Assert.False(await GrowingFile.TailAsync(fs, Task.FromResult(false), new MemoryStream(), TimeSpan.FromMilliseconds(10), CancellationToken.None));
+
+        using var cts = new CancellationTokenSource(50);
+        await using var fs2 = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => GrowingFile.TailAsync(fs2, new TaskCompletionSource<bool>().Task, new MemoryStream(), TimeSpan.FromMilliseconds(10), cts.Token));
     }
 }
