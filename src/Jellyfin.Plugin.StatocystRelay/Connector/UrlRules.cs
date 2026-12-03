@@ -37,6 +37,40 @@ public static class UrlRules
         return host == "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal) || host.EndsWith(".localtest", StringComparison.Ordinal) || host.EndsWith(".test", StringComparison.Ordinal) || host == "localtest";
     }
 
+    /// <summary>
+    /// Normalises a broker-supplied client address for use in X-Forwarded-For. Rejects anything that is not a public
+    /// unicast IP literal: a loopback, private or link-local value would make Jellyfin classify a remote client as local,
+    /// and free text could inject header lines.
+    /// </summary>
+    /// <param name="raw">Address from the broker.</param>
+    /// <returns>Canonical text, or null if unacceptable.</returns>
+    public static string? NormalizeClientIp(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || raw.Length > 45 || !IPAddress.TryParse(raw.Trim('[', ']'), out var ip))
+        {
+            return null;
+        }
+
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
+        if (IPAddress.IsLoopback(ip) || IPAddress.Any.Equals(ip) || IPAddress.IPv6Any.Equals(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast)
+        {
+            return null;
+        }
+
+        var b = ip.GetAddressBytes();
+        if (b.Length == 4)
+        {
+            bool bad = b[0] == 10 || b[0] == 0 || b[0] >= 224 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254) || (b[0] == 100 && b[1] >= 64 && b[1] <= 127);
+            return bad ? null : ip.ToString();
+        }
+
+        return (b[0] & 0xFE) == 0xFC ? null : ip.ToString(); // fc00::/7 unique-local
+    }
+
     /// <summary>Validates a control plane or dashboard base URL: https, or http for localhost/dev hosts only.</summary>
     /// <param name="url">The URL.</param>
     /// <param name="error">Why it was refused.</param>
@@ -47,6 +81,12 @@ public static class UrlRules
         if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || string.IsNullOrEmpty(u.Host))
         {
             error = "Enter a full URL such as https://api.example.com.";
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(u.UserInfo) || !string.IsNullOrEmpty(u.Query) || !string.IsNullOrEmpty(u.Fragment))
+        {
+            error = "The URL must not contain credentials, a query or a fragment.";
             return false;
         }
 
@@ -74,6 +114,12 @@ public static class UrlRules
         if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || string.IsNullOrEmpty(u.Host))
         {
             error = "Enter a full wss:// URL.";
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(u.UserInfo) || !string.IsNullOrEmpty(u.Fragment))
+        {
+            error = "The broker URL must not contain credentials or a fragment.";
             return false;
         }
 

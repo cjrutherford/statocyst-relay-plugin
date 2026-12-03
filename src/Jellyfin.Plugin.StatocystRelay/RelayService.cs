@@ -119,6 +119,16 @@ public sealed class RelayService : ITunnelRunner
             clientIp = clientIp[..colon].Trim('[', ']');
         }
 
+        var safeIp = UrlRules.NormalizeClientIp(clientIp);
+        if (safeIp is null)
+        {
+            _log.LogWarning("refusing stream with unusable client address");
+            await s.ResetAsync("bad-client-ip").ConfigureAwait(false);
+            return;
+        }
+
+        clientIp = safeIp;
+
         try
         {
             using var hs = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -164,6 +174,7 @@ public sealed class RelayService : ITunnelRunner
                 EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                 ApplicationProtocols = new List<SslApplicationProtocol> { SslApplicationProtocol.Http11 },
                 ClientCertificateRequired = true,
+                AllowTlsResume = false, // every connection must run the registry check in the validation callback
                 RemoteCertificateValidationCallback = (_, cert, _, _) =>
                 {
                     if (cert is null)
@@ -226,6 +237,24 @@ public sealed class RelayService : ITunnelRunner
             return;
         }
 
+        if (!await _svc.PairingGate.WaitAsync(0, CancellationToken.None).ConfigureAwait(false))
+        {
+            await s.ResetAsync("pairing-busy").ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            await RunPairingAsync(s, io, store, chain, cts).ConfigureAwait(false);
+        }
+        finally
+        {
+            _svc.PairingGate.Release();
+        }
+    }
+
+    private async Task RunPairingAsync(TunnelStream s, Stream io, CertStore store, IReadOnlyList<byte[]> chain, CancellationTokenSource cts)
+    {
         var outcome = await Task.Run(async () =>
         {
             var conn = PairingTls.Accept(io, chain, store.ExportPkcs8());

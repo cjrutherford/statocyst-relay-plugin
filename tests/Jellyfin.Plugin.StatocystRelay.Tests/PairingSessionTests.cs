@@ -123,9 +123,9 @@ public sealed class PairingSessionTests : IDisposable
 
         Assert.Equal(PairingCode.CodeState.Locked, code.State);
         Assert.NotEqual(code.Display, _codes.Current.Display);
-        // the right secret of the locked code no longer works: the new code has a different secret
+        // lockout starts a cooldown: even the right secret is refused outright, and rotation gives no fresh budget
         var (o6, _) = await RunAsync(good, null, key, code: code, attacker: true);
-        Assert.Equal(PairingOutcome.ConfirmationFailed, o6);
+        Assert.Equal(PairingOutcome.Refused, o6);
         Assert.Empty(_devices.List());
     }
 

@@ -118,8 +118,9 @@ public sealed class ConnectorApi : IConnectorApi
             SslOptions = { RemoteCertificateValidationCallback = TrustValidator.Create(extraRootsFile) },
             ConnectTimeout = TimeSpan.FromSeconds(10),
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            AllowAutoRedirect = false, // a redirect could carry the connector bearer token to another host
         };
-        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = 1 << 20 };
     }
 
     public Task<RegisterResult> RegisterAsync(string baseUrl, string? pluginVersion, string? jellyfinVersion, CancellationToken ct) =>

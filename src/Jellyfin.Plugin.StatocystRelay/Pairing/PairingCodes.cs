@@ -126,6 +126,9 @@ public sealed class PairingCodeManager
     private readonly TimeSpan _ttl;
     private readonly int _max;
     private PairingCode _current;
+    private DateTimeOffset _armedUntil = DateTimeOffset.MinValue;
+    private DateTimeOffset _cooldownUntil = DateTimeOffset.MinValue;
+    private int _lockouts;
 
     /// <summary>Initializes a new instance of the <see cref="PairingCodeManager"/> class.</summary>
     /// <param name="clock">Clock (tests).</param>
@@ -137,6 +140,27 @@ public sealed class PairingCodeManager
         _ttl = ttl ?? TimeSpan.FromMinutes(10);
         _max = maxAttempts;
         _current = Create();
+    }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether attempts are only accepted while an administrator has armed pairing
+    /// (viewing or rotating the code). Production enables this so an idle server accepts no guesses at all.
+    /// </summary>
+    public bool RequireArming { get; set; }
+
+    /// <summary>Gets the number of code lockouts since the last successful pairing.</summary>
+    public int Lockouts
+    {
+        get { lock (_gate) { return _lockouts; } }
+    }
+
+    /// <summary>Marks pairing as actively wanted by an administrator for one code lifetime.</summary>
+    public void Arm()
+    {
+        lock (_gate)
+        {
+            _armedUntil = _clock() + _ttl;
+        }
     }
 
     /// <summary>Gets how many codes have been generated (including the first).</summary>
@@ -177,6 +201,12 @@ public sealed class PairingCodeManager
     {
         lock (_gate)
         {
+            var now = _clock();
+            if ((RequireArming && now > _armedUntil) || now < _cooldownUntil)
+            {
+                return null;
+            }
+
             var code = Current;
             if (!code.TryBeginAttempt())
             {
@@ -185,6 +215,11 @@ public sealed class PairingCodeManager
 
             if (code.State == PairingCode.CodeState.Locked)
             {
+                // A locked code means someone burned the whole attempt budget. Rotating alone would hand out a fresh
+                // budget forever, so back off exponentially (30 s, 1 min, ... capped at 1 h) and disarm.
+                _lockouts++;
+                _cooldownUntil = now + TimeSpan.FromSeconds(Math.Min(3600, 30 * Math.Pow(2, Math.Min(_lockouts - 1, 7))));
+                _armedUntil = DateTimeOffset.MinValue;
                 Rotate();
             }
 
@@ -204,6 +239,8 @@ public sealed class PairingCodeManager
                 return false;
             }
 
+            _lockouts = 0;
+            _armedUntil = DateTimeOffset.MinValue;
             if (ReferenceEquals(code, _current))
             {
                 Rotate();

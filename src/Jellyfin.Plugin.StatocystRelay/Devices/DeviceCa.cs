@@ -36,12 +36,13 @@ public sealed class DeviceCa
     /// <returns>The CA.</returns>
     public static DeviceCa Open(string dir)
     {
-        Directory.CreateDirectory(dir);
+        SecretFile.EnsureDirectory(dir);
         var keyPath = Path.Combine(dir, "device-ca.key");
         var certPath = Path.Combine(dir, "device-ca.pem");
         var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         if (File.Exists(keyPath) && File.Exists(certPath))
         {
+            SecretFile.Tighten(keyPath);
             key.ImportFromPem(File.ReadAllText(keyPath));
             var loaded = X509Certificate2.CreateFromPem(File.ReadAllText(certPath));
             return new DeviceCa(key, loaded);
@@ -53,7 +54,12 @@ public sealed class DeviceCa
         req.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(req.PublicKey, false));
         using var self = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(20));
         var cert = X509CertificateLoader_LoadDer(self.RawData);
-        WriteSecret(keyPath, key.ExportPkcs8PrivateKeyPem());
+        if (File.Exists(keyPath))
+        {
+            File.Delete(keyPath); // key without a certificate: regenerate both rather than reuse
+        }
+
+        SecretFile.CreateNew(keyPath, key.ExportPkcs8PrivateKeyPem());
         File.WriteAllText(certPath, PemEncoding.WriteString("CERTIFICATE", cert.RawData));
         return new DeviceCa(key, cert);
     }
@@ -126,13 +132,4 @@ public sealed class DeviceCa
 #else
         new X509Certificate2(der);
 #endif
-
-    private static void WriteSecret(string path, string text)
-    {
-        File.WriteAllText(path, text);
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
-    }
 }

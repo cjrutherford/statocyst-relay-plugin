@@ -177,7 +177,11 @@ public sealed class RelayDiagnosticsController : ControllerBase
     /// <returns>The code and its state.</returns>
     [HttpGet("Pairing/Code")]
     [Authorize(Policy = "RequiresElevation")]
-    public IActionResult GetCode() => Ok(CodeView());
+    public IActionResult GetCode()
+    {
+        _svc.Codes.Arm();
+        return Ok(CodeView());
+    }
 
     /// <summary>Rotates the pairing code now (administrators only).</summary>
     /// <returns>The new code.</returns>
@@ -186,6 +190,7 @@ public sealed class RelayDiagnosticsController : ControllerBase
     public IActionResult NewCode()
     {
         _svc.Codes.Rotate();
+        _svc.Codes.Arm();
         return Ok(CodeView());
     }
 

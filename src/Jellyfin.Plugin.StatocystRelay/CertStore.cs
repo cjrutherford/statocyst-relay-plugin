@@ -79,20 +79,17 @@ public sealed class CertStore
     /// <summary>Opens (creating if needed) the store in <paramref name="dir"/> and loads any saved chain.</summary>
     public static CertStore Open(string dir)
     {
-        Directory.CreateDirectory(dir);
+        SecretFile.EnsureDirectory(dir);
         var keyPath = Path.Combine(dir, "identity.key");
         var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         if (File.Exists(keyPath))
         {
+            SecretFile.Tighten(keyPath);
             key.ImportFromPem(File.ReadAllText(keyPath));
         }
         else
         {
-            File.WriteAllText(keyPath, key.ExportPkcs8PrivateKeyPem());
-            if (!OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
+            SecretFile.CreateNew(keyPath, key.ExportPkcs8PrivateKeyPem());
         }
 
         var store = new CertStore(dir, key);

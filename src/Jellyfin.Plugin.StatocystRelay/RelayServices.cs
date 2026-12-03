@@ -15,7 +15,8 @@ public sealed class RelayServices
         Store = CertStore.Open(dir);
         Ca = DeviceCa.Open(dir);
         Devices = DeviceRegistry.Open(dir);
-        Codes = new PairingCodeManager();
+        Codes = new PairingCodeManager { RequireArming = true };
+        PairingGate = new SemaphoreSlim(4, 4);
     }
 
     /// <summary>Gets the plugin data directory (identity key, connector identity, device CA, devices).</summary>
@@ -29,6 +30,9 @@ public sealed class RelayServices
 
     /// <summary>Gets the device registry.</summary>
     public DeviceRegistry Devices { get; }
+
+    /// <summary>Gets the cap on concurrent pairing sessions, so pairing cannot starve the tunnel's stream budget.</summary>
+    public SemaphoreSlim PairingGate { get; }
 
     /// <summary>Gets the pairing code manager.</summary>
     public PairingCodeManager Codes { get; }
