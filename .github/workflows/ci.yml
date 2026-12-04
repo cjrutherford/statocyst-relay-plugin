@@ -1,0 +1,23 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Build (net8.0 and net10.0)
+        run: dotnet build src/Jellyfin.Plugin.StatocystRelay -c Release
+      - name: Test
+        run: dotnet test tests/Jellyfin.Plugin.StatocystRelay.Tests -c Release
+      - name: Package dry run
+        run: scripts/package.sh 0.0.0 "ci" && ls dist

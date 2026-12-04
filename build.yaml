@@ -1,0 +1,23 @@
+# Plugin metadata, read by scripts/package.sh (JPRM-style keys).
+name: "Statocyst Relay"
+guid: "b7c1a1f2-6d0e-4c4e-9a53-2f4f0c6f7a11"   # must equal Plugin.Id in src/.../Plugin.cs
+owner: "statocyst"
+category: "General"
+description: "Remote access and single-use song sharing for the Statocyst app."
+overview: "Connects this server to the Statocyst Relay and serves single-use song share links."
+assembly: "Jellyfin.Plugin.StatocystRelay"
+artifacts:
+  - "Jellyfin.Plugin.StatocystRelay.dll"
+  - "BouncyCastle.Cryptography.dll"
+# One build per Jellyfin ABI: 10.10.x runs on .NET 8, 12.x on .NET 10, so the two cannot share a dll.
+# Jellyfin picks the highest version whose targetAbi <= the server version, so the 12 build carries a higher
+# 4th version component than the 10.10 build of the same release; 10.10 servers never see the 12 entry.
+builds:
+  - framework: "net8.0"
+    targetAbi: "10.10.0.0"
+    revision: 0
+    suffix: "jellyfin-10.10"
+  - framework: "net10.0"
+    targetAbi: "12.0.0.0"
+    revision: 1
+    suffix: "jellyfin-12"

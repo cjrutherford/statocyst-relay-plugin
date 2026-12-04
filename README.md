@@ -7,6 +7,23 @@ Status: Phase 0 / spikes S1 + S3 (static dev connectorToken, certificate from th
 
 **Licence:** MIT or GPL-3.0 — undecided (no licence file yet).
 
+## Install
+
+Supported: Jellyfin 10.10.x and 12.x (10.11 is untested). Each Jellyfin generation has its own build (.NET 8 vs .NET 10); the repository manifest lists both and Jellyfin picks the right one by `targetAbi`.
+
+1. In Jellyfin: Dashboard, Plugins, Repositories, add a repository with the URL
+   `https://raw.githubusercontent.com/OWNER/statocyst-relay-plugin/main/manifest.json`
+   (replace `OWNER`; the manifest is committed to the default branch by the release workflow).
+2. Catalog: open **Statocyst Relay**, install the latest version, then restart Jellyfin.
+3. Dashboard, Plugins, Statocyst Relay: for remote access via the relay, enter the link code shown there in the Statocyst app (Add server).
+4. For direct sharing without the relay, set **Public URL (direct sharing)** under Song sharing (see below), or leave it empty if Jellyfin is reachable on a public https name.
+
+Manual install: unzip the release zip for your Jellyfin version into `<config>/plugins/StatocystRelay_<version>/` and restart.
+
+## Releasing
+
+`scripts/package.sh <version>` (env `REPO=owner/statocyst-relay-plugin`) publishes both builds, zips only the plugin dll and `BouncyCastle.Cryptography.dll`, writes `dist/*.zip` and updates `manifest.json` (MD5 checksums, GitHub release asset URLs). Pushing a tag `v<version>` runs `.github/workflows/release.yml`: tests, packaging, GitHub release, and a commit of `manifest.json` to the default branch (chosen over GitHub Pages as the simpler option). Manifest versions are `<version>.0` (10.10 build) and `<version>.1` (12 build) so that Jellyfin 12 prefers the 12 build. Metadata lives in `build.yaml`.
+
 ## Layout
 
 - `src/Jellyfin.Plugin.StatocystRelay` - plugin, multi-targeted: `net8.0` for Jellyfin 10.10.x, `net10.0` for Jellyfin 12.x

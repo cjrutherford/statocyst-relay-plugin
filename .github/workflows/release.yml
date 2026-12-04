@@ -1,0 +1,44 @@
+name: release
+# Push a tag like v0.1.0. Builds one zip per Jellyfin ABI, creates the GitHub release, then commits the updated
+# manifest.json to the default branch. The plugin repository URL is the raw manifest on that branch:
+#   https://raw.githubusercontent.com/<owner>/statocyst-relay-plugin/<default branch>/manifest.json
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      REPO: ${{ github.repository }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Test
+        run: dotnet test tests/Jellyfin.Plugin.StatocystRelay.Tests -c Release
+      - name: Start from the manifest on the default branch
+        run: git show "origin/$DEFAULT_BRANCH:manifest.json" > manifest.json 2>/dev/null || rm -f manifest.json
+      - name: Package
+        run: scripts/package.sh "${GITHUB_REF_NAME#v}" "Release ${GITHUB_REF_NAME}"
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --title "$GITHUB_REF_NAME" --generate-notes
+      - name: Commit manifest.json to the default branch
+        run: |
+          cp manifest.json "$RUNNER_TEMP/manifest.json"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
+          cp "$RUNNER_TEMP/manifest.json" manifest.json
+          git add manifest.json
+          git commit -m "chore: manifest for $GITHUB_REF_NAME"
+          git push origin "HEAD:$DEFAULT_BRANCH"
