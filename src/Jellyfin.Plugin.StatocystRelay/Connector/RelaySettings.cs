@@ -18,7 +18,7 @@ public sealed record RelaySettings
 
     public string? DevTunnelId { get; init; }
 
-    public string DevTunnelDomain { get; init; } = "tunnel.localtest";
+    public string DevTunnelDomain { get; init; } = UrlRules.DefaultTunnelDomain;
 
     /// <summary>Gets the control plane URL the dev override set explicitly (empty: self-signed certificate).</summary>
     public string? DevControlPlane { get; init; }
@@ -48,7 +48,7 @@ public sealed record RelaySettings
             DashboardUrl = (NonEmpty(c.DashboardUrl) ?? UrlRules.Dashboard(domain)).TrimEnd('/'),
             DevToken = devToken,
             DevTunnelId = devId,
-            DevTunnelDomain = string.IsNullOrWhiteSpace(c.TunnelDomain) ? "tunnel.localtest" : c.TunnelDomain,
+            DevTunnelDomain = string.IsNullOrWhiteSpace(c.TunnelDomain) ? UrlRules.DefaultTunnelDomain : c.TunnelDomain,
             DevControlPlane = explicitCp,
             ExtraRootsFile = NonEmpty(c.ExtraTrustedRootsFile),
         };

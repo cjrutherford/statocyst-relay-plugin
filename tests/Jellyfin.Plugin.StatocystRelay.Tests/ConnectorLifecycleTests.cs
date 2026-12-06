@@ -667,8 +667,8 @@ public sealed class ConnectorStoreAndRulesTests
     }
 
     [Theory]
-    [InlineData("https://api.statocyst.app", true)]
-    [InlineData("http://api.statocyst.app", false)]
+    [InlineData("https://relay.statocyst.app", true)]
+    [InlineData("http://relay.statocyst.app", false)]
     [InlineData("http://localhost:8080", true)]
     [InlineData("http://127.0.0.1:8080", true)]
     [InlineData("http://api.localtest", true)]
@@ -677,17 +677,35 @@ public sealed class ConnectorStoreAndRulesTests
     public void BaseUrlRules(string url, bool ok) => Assert.Equal(ok, UrlRules.ValidateBaseUrl(url, out _));
 
     [Theory]
-    [InlineData("wss://connect.statocyst.app/v1/tunnel", true)]
-    [InlineData("ws://connect.statocyst.app/v1/tunnel", false)]
+    [InlineData("wss://relay.statocyst.app/v1/tunnel", true)]
+    [InlineData("ws://relay.statocyst.app/v1/tunnel", false)]
     [InlineData("ws://localhost:7443/v1/tunnel", true)]
     public void BrokerUrlRules(string url, bool ok) => Assert.Equal(ok, UrlRules.ValidateBrokerUrl(url, out _));
+
+    [Fact]
+    public void EmptyConfigurationDefaultsToTheProductionRelay()
+    {
+        var c = new PluginConfiguration();
+        Assert.Equal("tunnel.relay.statocyst.app", c.TunnelDomain);
+        var s = RelaySettings.From(c, _ => null);
+        Assert.Equal("https://relay.statocyst.app", s.ControlPlaneUrl);
+        Assert.Equal("wss://relay.statocyst.app/v1/tunnel", s.BrokerUrl);
+        Assert.Equal("https://relay.statocyst.app", s.DashboardUrl);
+        Assert.Equal("tunnel.relay.statocyst.app", s.DevTunnelDomain);
+        Assert.Null(s.Problem);
+
+        // a dev override with an explicit domain still wins
+        var dev = RelaySettings.From(new PluginConfiguration { ControlPlaneUrl = "http://localhost:8080", TunnelDomain = "tunnel.localtest" }, _ => null);
+        Assert.Equal("http://localhost:8080", dev.ControlPlaneUrl);
+        Assert.Equal("tunnel.localtest", dev.DevTunnelDomain);
+    }
 
     [Fact]
     public void DefaultsDeriveFromTheDomainAndEnvOverridesWin()
     {
         var s = RelaySettings.From(new PluginConfiguration { RelayDomain = "example.org" }, _ => null);
-        Assert.Equal("https://api.example.org", s.ControlPlaneUrl);
-        Assert.Equal("wss://connect.example.org/v1/tunnel", s.BrokerUrl);
+        Assert.Equal("https://example.org", s.ControlPlaneUrl);
+        Assert.Equal("wss://example.org/v1/tunnel", s.BrokerUrl);
         Assert.Equal("https://example.org", s.DashboardUrl);
         Assert.False(s.IsDev);
         Assert.Null(s.Problem);

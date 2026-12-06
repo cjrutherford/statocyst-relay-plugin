@@ -5,18 +5,21 @@ namespace Jellyfin.Plugin.StatocystRelay.Connector;
 /// <summary>Validation and derivation of the control plane / broker / dashboard URLs.</summary>
 public static class UrlRules
 {
-    /// <summary>Default relay domain (placeholder until the real domain is chosen; see the design doc's open questions).</summary>
-    public const string DefaultDomain = "statocyst.app";
+    /// <summary>Default relay domain: the production Statocyst Relay. The control plane, dashboard and broker WebSocket all live on it.</summary>
+    public const string DefaultDomain = "relay.statocyst.app";
+
+    /// <summary>Default tunnel base domain (tunnels are <c>&lt;id&gt;.tunnel.relay.statocyst.app</c>), used by the static dev override.</summary>
+    public const string DefaultTunnelDomain = "tunnel." + DefaultDomain;
 
     /// <summary>Gets the default control plane URL for a domain.</summary>
     /// <param name="domain">Relay domain.</param>
-    /// <returns><c>https://api.&lt;domain&gt;</c>.</returns>
-    public static string ControlPlane(string domain) => "https://api." + domain;
+    /// <returns><c>https://&lt;domain&gt;</c>.</returns>
+    public static string ControlPlane(string domain) => "https://" + domain;
 
     /// <summary>Gets the default broker WebSocket URL for a domain.</summary>
     /// <param name="domain">Relay domain.</param>
-    /// <returns><c>wss://connect.&lt;domain&gt;/v1/tunnel</c>.</returns>
-    public static string Broker(string domain) => "wss://connect." + domain + "/v1/tunnel";
+    /// <returns><c>wss://&lt;domain&gt;/v1/tunnel</c>.</returns>
+    public static string Broker(string domain) => "wss://" + domain + "/v1/tunnel";
 
     /// <summary>Gets the default dashboard URL for a domain.</summary>
     /// <param name="domain">Relay domain.</param>

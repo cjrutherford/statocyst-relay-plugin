@@ -14,7 +14,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets the dashboard URL users open to link the server (empty: derived from the domain).</summary>
     public string DashboardUrl { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets the broker WebSocket URL override (empty: wss://connect.&lt;domain&gt;/v1/tunnel).</summary>
+    /// <summary>Gets or sets the broker WebSocket URL override (empty: wss://&lt;domain&gt;/v1/tunnel).</summary>
     public string BrokerUrl { get; set; } = string.Empty;
 
     /// <summary>Gets or sets the static dev connector token (dev override together with TunnelId, or env STATOCYST_RELAY_DEV_TOKEN). Empty in normal use.</summary>
@@ -24,7 +24,7 @@ public class PluginConfiguration : BasePluginConfiguration
     public string TunnelId { get; set; } = string.Empty;
 
     /// <summary>Gets or sets the tunnel base domain for the static dev override.</summary>
-    public string TunnelDomain { get; set; } = "tunnel.localtest";
+    public string TunnelDomain { get; set; } = Connector.UrlRules.DefaultTunnelDomain;
 
     /// <summary>Gets or sets Jellyfin's local URL the forwarder connects to.</summary>
     public string JellyfinUrl { get; set; } = "http://127.0.0.1:8096";
@@ -45,7 +45,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the startup self-test gates the tunnel (leave on).</summary>
     public bool SelfTestEnabled { get; set; } = true;
 
-    /// <summary>Gets or sets the control plane base URL override (empty: https://api.&lt;domain&gt;). https only, http for localhost/dev hosts. In the static dev override, empty means a self-signed certificate.</summary>
+    /// <summary>Gets or sets the control plane base URL override (empty: https://&lt;domain&gt;, by default https://relay.statocyst.app). https only, http for localhost/dev hosts. In the static dev override, empty means a self-signed certificate.</summary>
     public string ControlPlaneUrl { get; set; } = string.Empty;
 
     /// <summary>Gets or sets an optional PEM bundle of extra trusted roots for the control plane and broker (dev/staging).</summary>
