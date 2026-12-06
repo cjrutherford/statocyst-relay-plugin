@@ -5,7 +5,7 @@ Open-source Jellyfin plugin that connects out to the Statocyst Relay broker, ter
 
 Status: Phase 0 / spikes S1 + S3 (static dev connectorToken, certificate from the control plane over ACME DNS-01, no mTLS, no pairing).
 
-**Licence:** MIT or GPL-3.0 — undecided (no licence file yet).
+**Licence:** GPL-3.0. See [LICENSE](LICENSE).
 
 ## Install
 
