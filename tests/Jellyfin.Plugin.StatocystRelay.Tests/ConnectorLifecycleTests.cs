@@ -493,6 +493,7 @@ public sealed class ConnectorLifecycleTests : IDisposable
         _cp.State = "linked";
         _cp.Entitled = true;
         await _lc.StepAsync(default);
+        await _tunnel.WaitForRunAsync(1); // the tunnel starts asynchronously
         _now = _certs.RenewAt!.Value.AddMinutes(1);
         _cp.Fail = null;
         var spki = _certs.SpkiSha256();
