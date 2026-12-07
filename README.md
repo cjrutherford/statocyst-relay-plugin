@@ -54,3 +54,9 @@ If Jellyfin is already reachable on a public HTTPS DNS name, any Jellyfin user c
 - The plugin does not do DNS lookups. It only checks that the name looks public; whether it really is reachable is up to your network.
 - Behind a reverse proxy, add the proxy to Jellyfin's KnownProxies so rate limiting sees real client addresses and Jellyfin sees the https scheme.
 - The existing "Allow song sharing" switch turns off both relay and direct links. API and protocol: PROTOCOL.md section 8.
+
+## Sign in with statocyst.app, and the beta channel
+
+On the plugin page, "Sign in with statocyst.app" runs a device flow against Optimistic Tanuki (shows a code and an Open button), links this server to your account at the relay, and lets the app pair without a code (see PROTOCOL.md section 9). "Sign out / unlink account" only clears the local link. The manual link code still works.
+
+Beta builds: add the repository `https://raw.githubusercontent.com/OWNER/statocyst-relay-plugin/main/manifest-beta.json` (replace `OWNER` and the default branch). A tag `vX.Y.Z-beta.N` creates a GitHub pre-release and updates `manifest-beta.json` only; stable tags are unchanged. Jellyfin versions are four numeric parts, so a beta maps to `X.Y.Z.(100 + 2*N + REV)` where REV is 0 (10.10 build) or 1 (12 build): `v0.3.0-beta.1` becomes `0.3.0.102` / `0.3.0.103`. A beta therefore sorts above the stable `X.Y.Z.0/1` of the same number but below the next stable release `X.Y.(Z+1)`. To cut one: `git tag v0.3.0-beta.1 && git push origin v0.3.0-beta.1`.
