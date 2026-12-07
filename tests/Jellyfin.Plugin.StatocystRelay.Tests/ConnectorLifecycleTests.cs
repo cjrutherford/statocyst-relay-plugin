@@ -103,6 +103,20 @@ internal sealed class FakeControlPlane : IConnectorApi
         });
     }
 
+    public ClaimResult? ClaimResponse { get; set; }
+
+    public ConnectorHttpException? FailClaim { get; set; }
+
+    public List<string> Claims { get; } = new();
+
+    public Task<ClaimResult> ClaimAsync(string baseUrl, string token, string otAccessToken, CancellationToken ct)
+    {
+        if (FailClaim is not null) { throw FailClaim; }
+        if (token != Token) { throw new ConnectorHttpException(401, "invalid_token", null, null, "401"); }
+        Claims.Add(otAccessToken);
+        return Task.FromResult(ClaimResponse ?? new ClaimResult(true, "abcde12345", "https://abcde12345.tunnel.example.test"));
+    }
+
     public Task<RotateResult> RotateTokenAsync(string baseUrl, string token, CancellationToken ct)
     {
         if (FailRotate is not null) { throw FailRotate; }
@@ -229,6 +243,25 @@ public sealed class ConnectorLifecycleTests : IDisposable
         Assert.Equal(10, Secs(wait));
         Assert.False(_tunnel.Running);
         Assert.Equal("conn-1", _ids.Load()!.ConnectorId);
+    }
+
+    [Fact]
+    public async Task ClaimSendsTheTokenWithTheConnectorCredentialAndChecksTheTunnelId()
+    {
+        await _lc.StepAsync(default);
+        var r = await _lc.ClaimAsync("ot.jwt.token", default);
+        Assert.True(r.AccountLinked);
+        Assert.Equal(new[] { "ot.jwt.token" }, _cp.Claims);
+
+        _cp.ClaimResponse = new ClaimResult(true, "someoneelse", null);
+        var ex = await Assert.ThrowsAsync<ConnectorHttpException>(() => _lc.ClaimAsync("ot.jwt.token", default));
+        Assert.Equal("claim_mismatch", ex.Error);
+    }
+
+    [Fact]
+    public async Task ClaimBeforeRegistrationIsRefused()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _lc.ClaimAsync("t", default));
     }
 
     [Fact]
@@ -632,6 +665,8 @@ public sealed class ConnectorLifecycleTests : IDisposable
         public Task<SelfResult> SelfAsync(string b, string t, string? p, string? j, CancellationToken ct) => _inner.SelfAsync(b, t, p, j, ct);
 
         public Task<RotateResult> RotateTokenAsync(string b, string t, CancellationToken ct) => _inner.RotateTokenAsync(b, t, ct);
+
+        public Task<ClaimResult> ClaimAsync(string b, string t, string o, CancellationToken ct) => _inner.ClaimAsync(b, t, o, ct);
 
         public Task<string> CertificateAsync(string b, string c, string t, string csr, CancellationToken ct) =>
             throw new ConnectorHttpException(503, "unavailable", null, null, "503");

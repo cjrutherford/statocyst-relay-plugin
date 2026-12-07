@@ -39,6 +39,12 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             sp.GetRequiredService<RelayService>(),
             sp.GetRequiredService<ILoggerFactory>().CreateLogger("Jellyfin.Plugin.StatocystRelay.Connector"),
             version));
+        serviceCollection.AddSingleton<Ot.OtSignIn>(sp =>
+        {
+            var svc = sp.GetRequiredService<RelayServices>();
+            var lifecycle = sp.GetRequiredService<ConnectorLifecycle>();
+            return new Ot.OtSignIn(svc.OtHttp.Value, new Ot.PluginOtConfig(), svc.OtVerifier, lifecycle.ClaimAsync);
+        });
         serviceCollection.AddHostedService<RelayHost>();
         serviceCollection.AddTransient<Microsoft.AspNetCore.Hosting.IStartupFilter, RelayTrustStartupFilter>();
     }

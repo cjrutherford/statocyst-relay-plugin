@@ -59,4 +59,25 @@ public class PluginConfiguration : BasePluginConfiguration
     /// else the address the sender used, when it is a public DNS name over https). Must be https.
     /// </summary>
     public string PublicUrl { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the Optimistic Tanuki OAuth base URL (device authorization and token endpoints). Never the relay.</summary>
+    public string OtOauthBase { get; set; } = Ot.OtEndpoints.DefaultOauthBase;
+
+    /// <summary>Gets or sets the expected token issuer used when signing in.</summary>
+    public string OtIssuerUrl { get; set; } = Ot.OtEndpoints.DefaultIssuer;
+
+    /// <summary>Gets or sets the JWKS URL override (empty: <c>OtOauthBase</c>/jwks.json).</summary>
+    public string OtJwksUrlOverride { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the linked OT user id (<c>sub</c>). Empty means no account is linked and OT pairing is refused.</summary>
+    public string OtSub { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the issuer recorded when the account was linked; pairing assertions must carry it.</summary>
+    public string OtIssuer { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the JWKS URL recorded when the account was linked; pairing assertions are verified against it.</summary>
+    public string OtJwksUrl { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the linked account's email (display only).</summary>
+    public string OtEmail { get; set; } = string.Empty;
 }

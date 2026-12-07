@@ -19,6 +19,15 @@ public sealed record RegisterResult(string ConnectorId, string TunnelId, string 
 /// <param name="LinkCodeExpiresAt">Expiry.</param>
 public sealed record LinkCodeResult(string LinkCode, DateTimeOffset? LinkCodeExpiresAt);
 
+/// <summary>Result of <c>POST /v1/connectors/claim</c>.</summary>
+/// <param name="AccountLinked">True when the connector is now linked to the account.</param>
+/// <param name="ConnectorId">The tunnel id (same value as <c>id</c> in <c>/v1/me/connectors</c>).</param>
+/// <param name="TunnelUrl">The public tunnel URL.</param>
+public sealed record ClaimResult(
+    [property: System.Text.Json.Serialization.JsonPropertyName("account_linked")] bool AccountLinked,
+    [property: System.Text.Json.Serialization.JsonPropertyName("connector_id")] string? ConnectorId,
+    [property: System.Text.Json.Serialization.JsonPropertyName("tunnel_url")] string? TunnelUrl);
+
 /// <summary>Usage counters of the current month.</summary>
 public sealed record UsageInfo(string? Month, long BytesIn, long BytesOut);
 
@@ -114,6 +123,9 @@ public interface IConnectorApi
 
     Task<SelfResult> SelfAsync(string baseUrl, string token, string? pluginVersion, string? jellyfinVersion, CancellationToken ct);
 
+    /// <summary>Links this connector to the OT account that owns <paramref name="otAccessToken"/> (connector-authenticated, like the link code).</summary>
+    Task<ClaimResult> ClaimAsync(string baseUrl, string token, string otAccessToken, CancellationToken ct);
+
     /// <summary>Swaps the bearer token for a new one; the old one keeps working for a few minutes.</summary>
     Task<RotateResult> RotateTokenAsync(string baseUrl, string token, CancellationToken ct);
 
@@ -165,6 +177,9 @@ public sealed class ConnectorApi : IConnectorApi
                 h.TryAddWithoutValidation("X-Jellyfin-Version", jellyfinVersion);
             }
         }, TimeSpan.FromSeconds(30), ct);
+
+    public Task<ClaimResult> ClaimAsync(string baseUrl, string token, string otAccessToken, CancellationToken ct) =>
+        SendAsync<ClaimResult>(HttpMethod.Post, baseUrl, "/v1/connectors/claim", token, new Dictionary<string, string> { ["ot_access_token"] = otAccessToken }, null, TimeSpan.FromSeconds(30), ct);
 
     public Task<RotateResult> RotateTokenAsync(string baseUrl, string token, CancellationToken ct) =>
         SendAsync<RotateResult>(HttpMethod.Post, baseUrl, "/v1/connectors/rotate-token", token, new { }, null, TimeSpan.FromSeconds(30), ct);
