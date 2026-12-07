@@ -128,3 +128,32 @@ If none applies: `409 no_public_url` on create, and Info says `enabled:false`. *
 **Switch and admin.** The §7 sharing on/off switch governs both modes. `GET /StatocystRelay/Shares/All` lists both kinds with `mode` (`relay` entries carry `deviceId`/`deviceName`, `direct` entries carry `userId`); `DELETE /StatocystRelay/Shares/All/{id}` revokes either.
 
 **Security notes.** Public exposure is whatever Jellyfin is exposed to, plus `/StatocystShare/*`, which serves one track per valid token and nothing else. The sender must hold a valid Jellyfin token and have access to the item at creation time (the same check as relay mode).
+
+## 9. OT pairing mode (account sign-in, no code)
+
+Same TLS 1.3 session and ALPN (`statocyst-pair/1`) as section 1; the same u32 big-endian length-prefixed frames.
+The first frame's first byte selects the mode:
+
+- `0x01`: CPace message 1 (exactly 65 bytes). Unchanged; old clients keep working.
+- `0x10`: OT request. A plugin without OT support answers `04|03` (protocol error) and closes, which is how a new app detects it and falls back to CPace.
+
+Request (max 16 KiB): `10 | JSON {"assertion":"<JWT>","name":"1..64 chars","csr":"<base64 DER PKCS#10>"}`.
+Reply: `06|JSON` (identical to the CPace success: `pluginSpkiSha256`, `deviceCaCert`, certificate) or `07|JSON {"code","message"}`.
+
+Assertion: EdDSA (Ed25519) JWT signed by OT. Header `typ` is `statocyst-pair+jwt`, `kid` selects the key from the linked JWKS. Claims:
+`iss` (the linked issuer), `aud` = `statocyst-pair`, `sub` (must equal the plugin's linked `ot_sub`), `connector_id` (must equal this plugin's own tunnel id, i.e. the first label of its tunnel host),
+`cnf` = `{"tls-exporter": b64url(32 bytes)}`, `iat`, `exp` (60 s leeway), `jti`.
+
+Channel binding: RFC 9266 `tls-exporter`, i.e. the TLS exporter with label `EXPORTER-Channel-Binding`, empty context, 32 bytes, from this very session (the same value CPace uses).
+It is compared in constant time with `cnf.tls-exporter`. A relay that terminates or proxies TLS has a different exporter, so a relayed assertion cannot be replayed to the plugin.
+
+Verification order: linked? (else `ot_not_linked`), rate limit (`ot_rate_limited`), signature and header (alg must be EdDSA, never `none`/HS*), typ, iss, aud, times, sub, connector_id, exporter, then `jti` replay.
+Every verification failure returns the same code `ot_assertion_invalid`. The `jti` is spent as soon as verification succeeds, even if enrolment then fails (for example `csr_invalid`), so the app must mint a fresh assertion to retry.
+Other codes: `bad_request` (malformed request JSON), `csr_invalid`, `csr_key_unsupported`. There is no `csr_key_mismatch`: in OT mode the CSR key is not bound to the assertion, the account owner's authorization is the trust root.
+
+Keys: the JWKS (`ot_jwks_url`, recorded at link time) is fetched over HTTPS and cached 5 min; an unknown `kid` triggers a refetch at most once per minute per URL; stale keys are used if a refetch fails. Max 16 keys, 64 KB.
+`jti` cache: kept until `exp` + leeway, at most 4096 entries; when full the plugin fails closed.
+
+Rate limiting (shared with CPace): at most 10 assertion attempts per minute; 5 consecutive failures start the same exponential cooldown CPace uses (30 s doubling, cap 1 h), during which both modes refuse. Success resets the streak. OT mode needs no "arming" of a pairing code.
+
+Account sign-in (admin config page, plugin calls OT directly): device authorization at `<oauth base>/device/code` and `/token` with `client_id=statocyst`; the access token (`aud=statocyst`, `typ=JWT`) is verified against the JWKS, then relay `POST /v1/connectors/claim` links the connector, then `ot_sub`, `ot_issuer`, `ot_jwks_url` and the email are stored.
