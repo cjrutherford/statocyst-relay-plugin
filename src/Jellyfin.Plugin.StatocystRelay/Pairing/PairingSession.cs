@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Jellyfin.Plugin.StatocystRelay.Devices;
+using Jellyfin.Plugin.StatocystRelay.Ot;
 
 namespace Jellyfin.Plugin.StatocystRelay.Pairing;
 
@@ -45,6 +46,9 @@ public sealed class PairingSession
     /// <summary>Status byte: malformed message.</summary>
     public const byte StatusProtocolError = 3;
 
+    /// <summary>Message type of the OT-mode request (CPace starts with type 1).</summary>
+    public const byte MsgOtRequest = 0x10;
+
     private const int MaxPake = 256;
     private const int MaxEnroll = 16 * 1024;
 
@@ -52,14 +56,23 @@ public sealed class PairingSession
     private readonly DeviceCa _ca;
     private readonly DeviceRegistry _devices;
     private readonly byte[] _pluginId;
+    private readonly OtPairingVerifier? _ot;
+    private readonly Func<OtLink?>? _link;
+    private readonly Func<string?>? _tunnelId;
 
     /// <summary>Initializes a new instance of the <see cref="PairingSession"/> class.</summary>
     /// <param name="codes">Code manager.</param>
     /// <param name="ca">Device CA.</param>
     /// <param name="devices">Device registry.</param>
     /// <param name="pluginIdentityHash">SHA-256 of the plugin identity SPKI.</param>
-    public PairingSession(PairingCodeManager codes, DeviceCa ca, DeviceRegistry devices, byte[] pluginIdentityHash)
+    /// <param name="ot">OT assertion verifier (null: OT mode is not offered and answered with a protocol error).</param>
+    /// <param name="link">Gives the linked OT account at the time of the attempt.</param>
+    /// <param name="tunnelId">Gives this plugin's own tunnel id.</param>
+    public PairingSession(PairingCodeManager codes, DeviceCa ca, DeviceRegistry devices, byte[] pluginIdentityHash, OtPairingVerifier? ot = null, Func<OtLink?>? link = null, Func<string?>? tunnelId = null)
     {
+        _ot = ot;
+        _link = link;
+        _tunnelId = tunnelId;
         _codes = codes;
         _ca = ca;
         _devices = devices;
@@ -73,7 +86,13 @@ public sealed class PairingSession
     /// <returns>The outcome.</returns>
     public async Task<PairingOutcome> RunAsync(Stream app, byte[] exporter, CancellationToken ct)
     {
-        var m1 = await ReadFrameAsync(app, MaxPake, ct).ConfigureAwait(false);
+        // The first frame may be an OT-mode request (up to MaxEnroll); a CPace message 1 is still exactly 65 bytes.
+        var m1 = await ReadFrameAsync(app, MaxEnroll, ct).ConfigureAwait(false);
+        if (m1 is { Length: > 0 } && m1[0] == MsgOtRequest && _ot is not null)
+        {
+            return await RunOtAsync(app, m1, exporter, ct).ConfigureAwait(false);
+        }
+
         if (m1 is null || m1.Length != 65 || m1[0] != 1)
         {
             await TrySendAsync(app, new byte[] { 4, StatusProtocolError }, ct).ConfigureAwait(false);
@@ -128,14 +147,70 @@ public sealed class PairingSession
 
         // From here on the device is authenticated: CSR exchange.
         var m5 = await ReadFrameAsync(app, MaxEnroll, ct).ConfigureAwait(false);
+        if (m5 is null || m5.Length < 2 || m5[0] != 5)
+        {
+            await TrySendAsync(app, ErrorFrame("bad_request", "expected message 5"), ct).ConfigureAwait(false);
+            return PairingOutcome.EnrollmentFailed;
+        }
+
+        return await EnrollAsync(app, m5.AsMemory(1), deviceKeyHash, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>OT mode: one request carrying the assertion and the enrolment data; answered with message 6 or 7 like CPace's last step.</summary>
+    private async Task<PairingOutcome> RunOtAsync(Stream app, byte[] m1, byte[] exporter, CancellationToken ct)
+    {
+        if (!_codes.TryBeginAssertionAttempt())
+        {
+            await TrySendAsync(app, ErrorFrame("ot_rate_limited", "too many pairing attempts, try again later"), ct).ConfigureAwait(false);
+            return PairingOutcome.Refused;
+        }
+
+        var link = _link?.Invoke();
+        var tunnelId = _tunnelId?.Invoke();
+        if (link is null || string.IsNullOrEmpty(tunnelId))
+        {
+            await TrySendAsync(app, ErrorFrame("ot_not_linked", "this server is not linked to a statocyst.app account"), ct).ConfigureAwait(false);
+            return PairingOutcome.Refused;
+        }
+
+        string? assertion = null;
         try
         {
-            if (m5 is null || m5.Length < 2 || m5[0] != 5)
-            {
-                throw new EnrollmentException("bad_request", "expected message 5");
-            }
+            using var doc = JsonDocument.Parse(m1.AsMemory(1));
+            assertion = doc.RootElement.GetProperty("assertion").GetString();
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+        }
 
-            var (name, csr) = ParseEnrollRequest(m5.AsSpan(1));
+        if (string.IsNullOrEmpty(assertion))
+        {
+            _codes.AssertionFailed();
+            await TrySendAsync(app, ErrorFrame("bad_request", "malformed pairing request"), ct).ConfigureAwait(false);
+            return PairingOutcome.ProtocolError;
+        }
+
+        try
+        {
+            await _ot!.VerifyAsync(assertion, link, tunnelId, exporter, ct).ConfigureAwait(false);
+        }
+        catch (OtJwtException)
+        {
+            // One generic answer for every reason: the peer learns nothing about which check failed.
+            _codes.AssertionFailed();
+            await TrySendAsync(app, ErrorFrame("ot_assertion_invalid", "the pairing assertion was not accepted"), ct).ConfigureAwait(false);
+            return PairingOutcome.ConfirmationFailed;
+        }
+
+        _codes.AssertionSucceeded();
+        return await EnrollAsync(app, m1.AsMemory(1), null, ct).ConfigureAwait(false);
+    }
+
+    private async Task<PairingOutcome> EnrollAsync(Stream app, ReadOnlyMemory<byte> json, byte[]? deviceKeyHash, CancellationToken ct)
+    {
+        try
+        {
+            var (name, csr) = ParseEnrollRequest(json.Span);
             var (cert, dev) = DeviceEnrollment.Enroll(_ca, _devices, csr, deviceKeyHash, name);
             var body = JsonSerializer.SerializeToUtf8Bytes(new
             {
@@ -150,11 +225,13 @@ public sealed class PairingSession
         }
         catch (EnrollmentException ex)
         {
-            var body = JsonSerializer.SerializeToUtf8Bytes(new { code = ex.Code, message = ex.Message });
-            await TrySendAsync(app, Cpace.Cat(new byte[] { 7 }, body), ct).ConfigureAwait(false);
+            await TrySendAsync(app, ErrorFrame(ex.Code, ex.Message), ct).ConfigureAwait(false);
             return PairingOutcome.EnrollmentFailed;
         }
     }
+
+    private static byte[] ErrorFrame(string code, string message) =>
+        Cpace.Cat(new byte[] { 7 }, JsonSerializer.SerializeToUtf8Bytes(new { code, message }));
 
     private static (string Name, byte[] Csr) ParseEnrollRequest(ReadOnlySpan<byte> json)
     {

@@ -129,6 +129,14 @@ public sealed class PairingCodeManager
     private DateTimeOffset _armedUntil = DateTimeOffset.MinValue;
     private DateTimeOffset _cooldownUntil = DateTimeOffset.MinValue;
     private int _lockouts;
+    private readonly Queue<DateTimeOffset> _assertionAttempts = new();
+    private int _assertionFailures;
+
+    /// <summary>Assertion attempts allowed per minute (OT pairing mode).</summary>
+    public const int AssertionsPerMinute = 10;
+
+    /// <summary>Consecutive failed assertions that trigger the same cooldown a locked CPace code does.</summary>
+    public const int AssertionFailuresBeforeLockout = 5;
 
     /// <summary>Initializes a new instance of the <see cref="PairingCodeManager"/> class.</summary>
     /// <param name="clock">Clock (tests).</param>
@@ -224,6 +232,60 @@ public sealed class PairingCodeManager
             }
 
             return code;
+        }
+    }
+
+    /// <summary>
+    /// Starts an OT-mode (pairing assertion) attempt. Shares the CPace cooldown, so a lockout in either mode pauses both, and adds a
+    /// per-minute cap. Needs no arming: the app pairs by itself after sign-in.
+    /// </summary>
+    /// <returns>False if the attempt is refused (cooldown or too many attempts).</returns>
+    public bool TryBeginAssertionAttempt()
+    {
+        lock (_gate)
+        {
+            var now = _clock();
+            if (now < _cooldownUntil)
+            {
+                return false;
+            }
+
+            while (_assertionAttempts.Count > 0 && now - _assertionAttempts.Peek() >= TimeSpan.FromMinutes(1))
+            {
+                _assertionAttempts.Dequeue();
+            }
+
+            if (_assertionAttempts.Count >= AssertionsPerMinute)
+            {
+                return false;
+            }
+
+            _assertionAttempts.Enqueue(now);
+            return true;
+        }
+    }
+
+    /// <summary>Records a rejected assertion; repeated failures start the shared exponential cooldown.</summary>
+    public void AssertionFailed()
+    {
+        lock (_gate)
+        {
+            if (++_assertionFailures >= AssertionFailuresBeforeLockout)
+            {
+                _assertionFailures = 0;
+                _lockouts++;
+                _cooldownUntil = _clock() + TimeSpan.FromSeconds(Math.Min(3600, 30 * Math.Pow(2, Math.Min(_lockouts - 1, 7))));
+            }
+        }
+    }
+
+    /// <summary>Records an accepted assertion (clears the failure streak and lockout count).</summary>
+    public void AssertionSucceeded()
+    {
+        lock (_gate)
+        {
+            _assertionFailures = 0;
+            _lockouts = 0;
         }
     }
 

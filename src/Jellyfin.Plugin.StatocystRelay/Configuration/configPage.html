@@ -17,6 +17,28 @@
     <div id="RelayError" role="alert" class="verticalSection" hidden style="border-left:4px solid #e55;padding:.5em 1em"></div>
     <div id="RelayQuota" role="status" class="verticalSection" hidden style="border-left:4px solid #e8a317;padding:.5em 1em"></div>
 
+    <!-- Sign in with statocyst.app (device authorization at Optimistic Tanuki; the relay never sees the code) -->
+    <section id="PanelSignIn" class="verticalSection" aria-labelledby="SignInTitle">
+      <h3 id="SignInTitle" class="sectionTitle">Statocyst account</h3>
+      <div id="SignInLinked" hidden>
+        <p>Signed in as <strong id="SignInEmail"></strong></p>
+        <p class="fieldDescription">The Statocyst app on this account can add this server and pair with it without a code.</p>
+        <button is="emby-button" type="button" id="SignOutButton" class="raised"><span>Sign out / unlink account</span></button>
+      </div>
+      <div id="SignInIdle">
+        <p class="fieldDescription">Sign in once so the Statocyst app finds this server by itself. You approve the request on statocyst.app, not here.</p>
+        <button is="emby-button" type="button" id="SignInButton" class="raised button-submit"><span>Sign in with statocyst.app</span></button>
+      </div>
+      <div id="SignInPending" hidden>
+        <div class="fieldDescription">Confirm this code on statocyst.app</div>
+        <div id="SignInCode" style="font-size:2.2em;letter-spacing:.12em;font-family:monospace;margin:.2em 0" aria-label="Sign-in code"></div>
+        <a id="SignInOpen" is="emby-linkbutton" class="raised button-link" href="#" target="_blank" rel="noopener noreferrer">Open</a>
+        <button is="emby-button" type="button" id="SignInCancel" class="raised"><span>Cancel</span></button>
+      </div>
+      <div id="SignInMsg" role="status" class="fieldDescription" style="margin-top:.5em"></div>
+      <p class="fieldDescription">No account? The manual link code below keeps working.</p>
+    </section>
+
     <!-- Unlinked -->
     <section id="PanelUnlinked" class="verticalSection" aria-labelledby="UnlinkedTitle" hidden>
       <h3 id="UnlinkedTitle" class="sectionTitle">Link this server to your Statocyst account</h3>
@@ -104,6 +126,13 @@
         <div id="AdvancedError" role="alert" style="color:#e55;margin-bottom:.5em" hidden></div>
         <button is="emby-button" type="submit" class="raised button-submit"><span>Save</span></button>
       </form>
+      <div class="inputContainer"><label class="inputLabel inputLabelUnfocused" for="OtOauthBase">statocyst.app OAuth base</label>
+        <input id="OtOauthBase" type="url" is="emby-input" placeholder="https://optimistic-tanuki.com/api/oauth" /></div>
+      <div class="inputContainer"><label class="inputLabel inputLabelUnfocused" for="OtIssuer">statocyst.app token issuer</label>
+        <input id="OtIssuer" type="url" is="emby-input" placeholder="https://optimistic-tanuki.com" /></div>
+      <div class="inputContainer"><label class="inputLabel inputLabelUnfocused" for="OtJwksUrl">statocyst.app JWKS URL (optional)</label>
+        <input id="OtJwksUrl" type="url" is="emby-input" placeholder="derived from the OAuth base" /></div>
+      <button is="emby-button" type="button" class="raised" id="SaveOtSettings">Save account addresses</button> <span id="OtSettingsMsg" class="fieldDescription"></span>
     </details>
   </div></div>
   <script type="text/javascript">
@@ -298,19 +327,75 @@
         });
       });
 
+      // ---- Sign in with statocyst.app ----
+      var signInTimer = null;
+      var SIGNIN_ERR = {
+        denied: 'The request was denied on statocyst.app.',
+        expired: 'The code expired. Start again.',
+        already_linked: 'This server is already linked to a different account. Remove it in the dashboard first.',
+        too_many_servers: 'That account has reached its server limit.',
+        not_registered: 'This server is not registered with the relay yet. Try again in a moment.',
+        relay_unreachable: 'Could not reach the relay.',
+        ot_unreachable: 'Could not reach statocyst.app.'
+      };
+      function signInMsg(t) { $('#SignInMsg').textContent = t || ''; }
+      function signInView(mode, st) {
+        show($('#SignInLinked'), mode === 'linked'); show($('#SignInIdle'), mode === 'idle'); show($('#SignInPending'), mode === 'pending');
+        if (mode === 'linked') { $('#SignInEmail').textContent = st.email || 'your statocyst.app account'; }
+        if (mode === 'pending') { $('#SignInCode').textContent = st.userCode; safeHref($('#SignInOpen'), st.verificationUriComplete || st.verificationUri); }
+      }
+      function schedulePoll(seconds) { clearTimeout(signInTimer); signInTimer = setTimeout(pollSignIn, Math.max(1, seconds || 5) * 1000); }
+      function pollSignIn() {
+        postJson('StatocystRelay/SignIn/Poll').then(function (r0) {
+          var r = camel(r0);
+          if (r.status === 'pending') { schedulePoll(r.interval); return; }
+          if (r.status === 'linked') { signInMsg(''); signInView('linked', { email: r.email }); refreshStatus(); return; }
+          signInView('idle');
+          if (r.status !== 'none') { signInMsg(SIGNIN_ERR[r.status] || SIGNIN_ERR[r.error] || ('Sign-in failed (' + (r.error || r.status) + ').')); }
+        }, function () { signInMsg('Could not check the sign-in.'); signInView('idle'); });
+      }
+      function refreshSignIn() {
+        ApiClient.getJSON(ApiClient.getUrl('StatocystRelay/SignIn/Status')).then(function (s0) {
+          var s = camel(s0);
+          if (s.linked) { signInView('linked', s); }
+          else if (s.pending) { signInView('pending', s.pending); schedulePoll(s.pending.interval); }
+          else { signInView('idle'); }
+        });
+      }
+      $('#SignInButton').addEventListener('click', function () {
+        signInMsg('');
+        postJson('StatocystRelay/SignIn/Start').then(function (r0) {
+          var r = camel(r0); signInView('pending', r); schedulePoll(r.interval);
+          if (/^https?:\/\//i.test(r.verificationUriComplete || '')) { window.open(r.verificationUriComplete, '_blank', 'noopener,noreferrer'); }
+        }, function () { signInMsg(SIGNIN_ERR.ot_unreachable); });
+      });
+      $('#SignInCancel').addEventListener('click', function () { clearTimeout(signInTimer); signInView('idle'); signInMsg(''); });
+      $('#SignOutButton').addEventListener('click', function () {
+        if (!confirm('Unlink this account from the plugin? The relay keeps the server until you remove it in the dashboard.')) { return; }
+        postJson('StatocystRelay/SignIn/SignOut').then(function () { signInView('idle'); }, function () { signInView('idle'); });
+      });
+      $('#SaveOtSettings').addEventListener('click', function () {
+        var m = $('#OtSettingsMsg'); m.textContent = '';
+        postJson('StatocystRelay/SignIn/Settings', { oauthBase: $('#OtOauthBase').value, issuer: $('#OtIssuer').value, jwksUrl: $('#OtJwksUrl').value }).then(function () { m.textContent = 'Saved.'; }, function () { m.textContent = 'Must be https URLs.'; });
+      });
+
       page.addEventListener('pageshow', function () {
         refreshStatus();
         refreshShares();
+        refreshSignIn();
         ApiClient.getPluginConfiguration(pluginId).then(function (c) {
           $('#ControlPlaneUrl').value = c.ControlPlaneUrl || '';
           $('#DashboardUrl').value = c.DashboardUrl || '';
           $('#PublicUrl').value = c.PublicUrl || '';
+          $('#OtOauthBase').value = c.OtOauthBase || '';
+          $('#OtIssuer').value = c.OtIssuerUrl || '';
+          $('#OtJwksUrl').value = c.OtJwksUrlOverride || '';
         });
         timers.push(setInterval(refreshStatus, 3000));
         timers.push(setInterval(refreshShares, 15000));
         timers.push(setInterval(renderCountdown, 1000));
       });
-      page.addEventListener('pagehide', function () { timers.forEach(clearInterval); timers = []; });
+      page.addEventListener('pagehide', function () { clearTimeout(signInTimer); timers.forEach(clearInterval); timers = []; });
     })();
   </script>
 </div>

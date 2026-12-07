@@ -289,7 +289,7 @@ public sealed class RelayService : ITunnelRunner
             var conn = PairingTls.Accept(io, chain, store.ExportPkcs8());
             try
             {
-                var session = new PairingSession(_svc.Codes, _svc.Ca, _svc.Devices, store.SpkiHash());
+                var session = new PairingSession(_svc.Codes, _svc.Ca, _svc.Devices, store.SpkiHash(), _svc.OtPairing, CurrentOtLink, OwnTunnelId);
                 return await session.RunAsync(conn.Protocol.Stream, conn.Exporter, cts.Token).ConfigureAwait(false);
             }
             finally
@@ -305,6 +305,21 @@ public sealed class RelayService : ITunnelRunner
         }).ConfigureAwait(false);
         _log.LogInformation("pairing session ended: {Outcome}", outcome);
         await s.CloseWriteAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>The OT account this plugin is linked to, or null (OT pairing is then refused).</summary>
+    private static Ot.OtLink? CurrentOtLink()
+    {
+        var c = Plugin.Instance?.Configuration;
+        return c is null || string.IsNullOrEmpty(c.OtSub) || string.IsNullOrEmpty(c.OtIssuer) || string.IsNullOrEmpty(c.OtJwksUrl) ? null : new Ot.OtLink(c.OtSub, c.OtIssuer, c.OtJwksUrl);
+    }
+
+    /// <summary>This plugin's tunnel id: the first label of the tunnel host (what the relay returns as connector_id).</summary>
+    private string? OwnTunnelId()
+    {
+        var h = _publicHost;
+        var dot = h?.IndexOf('.') ?? -1;
+        return h is null ? null : dot > 0 ? h[..dot] : h;
     }
 
     private void AddKnownProxy(string address)

@@ -556,6 +556,33 @@ public sealed class ConnectorLifecycle
         }
     }
 
+    // ---- account claim (sign in with statocyst.app) -------------------------------------------------------------------
+
+    /// <summary>Links this connector to the OT account that owns <paramref name="otAccessToken"/> (the token is sent once, only to the control plane).</summary>
+    /// <param name="otAccessToken">A verified OT access token.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <returns>The claim result.</returns>
+    public async Task<ClaimResult> ClaimAsync(string otAccessToken, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var id = _identity ?? _ids.Load() ?? throw new InvalidOperationException("not registered yet");
+            var r = await _api.ClaimAsync(_settings().ControlPlaneUrl, id.Token, otAccessToken, ct).ConfigureAwait(false);
+            if (!r.AccountLinked || !string.Equals(r.ConnectorId, id.TunnelId, StringComparison.Ordinal))
+            {
+                throw new ConnectorHttpException(200, "claim_mismatch", null, null, "the control plane linked a different connector");
+            }
+
+            return r;
+        }
+        finally
+        {
+            _gate.Release();
+            Wake();
+        }
+    }
+
     // ---- tunnel -----------------------------------------------------------------------------------------------------
 
     private void EnsureTunnel(TunnelTarget target)

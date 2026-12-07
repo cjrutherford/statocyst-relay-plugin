@@ -23,10 +23,10 @@ public static class DeviceEnrollment
     /// <param name="ca">Device CA.</param>
     /// <param name="devices">Registry.</param>
     /// <param name="csrDer">PKCS#10 request.</param>
-    /// <param name="authenticatedKeyHash">The device identity confirmed by CPace (SHA-256 of its SPKI).</param>
+    /// <param name="authenticatedKeyHash">The device identity confirmed by CPace (SHA-256 of its SPKI); null in OT mode, where the assertion authenticates the account and the CSR proves possession of its own key.</param>
     /// <param name="name">Device name.</param>
     /// <returns>The issued certificate and device record.</returns>
-    public static (IssuedCert Cert, DeviceRecord Device) Enroll(DeviceCa ca, DeviceRegistry devices, byte[] csrDer, byte[] authenticatedKeyHash, string name)
+    public static (IssuedCert Cert, DeviceRecord Device) Enroll(DeviceCa ca, DeviceRegistry devices, byte[] csrDer, byte[]? authenticatedKeyHash, string name)
     {
         CertificateRequest req;
         try
@@ -44,7 +44,7 @@ public static class DeviceEnrollment
         }
 
         var hash = DeviceCa.SpkiHash(req.PublicKey);
-        if (!CryptographicOperations.FixedTimeEquals(hash, authenticatedKeyHash))
+        if (authenticatedKeyHash is not null && !CryptographicOperations.FixedTimeEquals(hash, authenticatedKeyHash))
         {
             throw new EnrollmentException("csr_key_mismatch", "CSR key does not match the key authenticated by the pairing exchange");
         }
