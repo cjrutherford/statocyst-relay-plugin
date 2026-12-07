@@ -404,6 +404,44 @@ public class ShareHandlerTests
     }
 
     [Fact]
+    public async Task Shares_follow_the_jellyfin_user_across_repair()
+    {
+        var rig = new Rig();
+        await rig.CreateToken();
+        var id = rig.Store.List(null).Single().Id;
+        var repaired = new DeviceRecord { Id = "dev-new" };
+        var tok = new[] { "X-Emby-Token: good" };
+        Assert.Contains(id, (await rig.Send("GET", "/StatocystRelay/Shares", repaired, tok)).Text);
+        Assert.Contains("204", (await rig.Send("DELETE", "/StatocystRelay/Shares/" + id, repaired, tok)).Head);
+    }
+
+    [Fact]
+    public async Task Other_user_cannot_list_or_revoke()
+    {
+        var rig = new Rig();
+        await rig.CreateToken();
+        var id = rig.Store.List(null).Single().Id;
+        Assert.Empty(rig.Store.ListOwned("dev-x", "user2"));
+        Assert.False(rig.Store.RevokeOwned(id, "dev-x", "user2"));
+        Assert.Empty(rig.Store.ListOwned("dev1", "user2"));
+        Assert.False(rig.Store.RevokeOwned(id, "dev1", "user2"));
+        Assert.Single(rig.Store.ListOwned("dev1", "user1"));
+    }
+
+    [Fact]
+    public async Task Legacy_ownerless_share_stays_with_its_device_and_is_backfilled()
+    {
+        var rig = new Rig();
+        var (rec, _) = rig.Store.Create(ItemId, "dev1", string.Empty, "t", null, TimeSpan.FromHours(1));
+        Assert.Single(rig.Store.ListOwned("dev1", "user1"));
+        Assert.Empty(rig.Store.ListOwned("dev2", "user1"));
+        var list = await rig.Send("GET", "/StatocystRelay/Shares", rig.Device, new[] { "X-Emby-Token: good" });
+        Assert.Contains(rec.Id, list.Text);
+        Assert.Equal("user1", rig.Store.List(null).Single().UserId);
+        Assert.Single(rig.Store.ListOwned("dev-new", "user1"));
+    }
+
+    [Fact]
     public async Task Sender_api_checks_token_item_rate_and_ownership()
     {
         var rig = new Rig();

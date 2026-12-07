@@ -343,6 +343,76 @@ public sealed class ShareStore
         }
     }
 
+    /// <summary>Lists live relay shares visible to a sender: owned by the Jellyfin user, or (legacy records without an owner, or when no user is known) created by the device.</summary>
+    /// <param name="deviceId">The requesting paired device.</param>
+    /// <param name="userId">The requesting Jellyfin user, or null when the request carried no valid token.</param>
+    /// <returns>Snapshot, newest first.</returns>
+    public IReadOnlyList<ShareRecord> ListOwned(string deviceId, string? userId)
+    {
+        lock (_gate)
+        {
+            return _state.Shares.Where(s => !s.Revoked && Owns(s, deviceId, userId)).OrderByDescending(s => s.CreatedAt).Select(Clone).ToList();
+        }
+    }
+
+    /// <summary>Revokes a share the sender owns (see <see cref="ListOwned"/>).</summary>
+    /// <param name="id">Share id.</param>
+    /// <param name="deviceId">The requesting paired device.</param>
+    /// <param name="userId">The requesting Jellyfin user, or null.</param>
+    /// <returns>False when not found or not owned.</returns>
+    public bool RevokeOwned(string id, string deviceId, string? userId)
+    {
+        lock (_gate)
+        {
+            var s = _state.Shares.FirstOrDefault(x => x.Id == id && !x.Revoked && Owns(x, deviceId, userId));
+            if (s is null)
+            {
+                return false;
+            }
+
+            s.Revoked = true;
+            _state.Sessions.RemoveAll(x => x.ShareId == id);
+            Save();
+            return true;
+        }
+    }
+
+    /// <summary>Records the owner on legacy shares the device created, so they survive a re-pair.</summary>
+    /// <param name="deviceId">The device.</param>
+    /// <param name="userId">The authenticated Jellyfin user.</param>
+    public void BackfillOwner(string deviceId, string userId)
+    {
+        lock (_gate)
+        {
+            bool changed = false;
+            foreach (var s in _state.Shares.Where(x => x.Mode != ShareModes.Direct && x.UserId.Length == 0 && x.DeviceId == deviceId))
+            {
+                s.UserId = userId;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                Save();
+            }
+        }
+    }
+
+    private static bool Owns(ShareRecord s, string deviceId, string? userId)
+    {
+        if (s.Mode == ShareModes.Direct)
+        {
+            return false;
+        }
+
+        if (userId is not null && s.UserId == userId)
+        {
+            return true;
+        }
+
+        return s.DeviceId == deviceId && (userId is null || s.UserId.Length == 0);
+    }
+
     /// <summary>Revokes a share and ends its sessions.</summary>
     /// <param name="id">Share id.</param>
     /// <param name="deviceId">Only revoke when created by this device (null: admin, any).</param>
