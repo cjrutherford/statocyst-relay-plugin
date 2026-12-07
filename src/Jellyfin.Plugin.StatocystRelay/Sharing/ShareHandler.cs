@@ -451,7 +451,8 @@ internal sealed class ShareHandler : IRequestInterceptor
             if (req.Method == "GET")
             {
                 var now = _clock();
-                var list = _store.List(device.Id).Select(s => new
+                var owner = await SenderUserAsync(device, req, ct).ConfigureAwait(false);
+                var list = _store.ListOwned(device.Id, owner).Select(s => new
                 {
                     id = s.Id,
                     itemId = s.ItemId,
@@ -476,7 +477,8 @@ internal sealed class ShareHandler : IRequestInterceptor
         if (req.Method == "DELETE" && api.StartsWith(prefix, StringComparison.Ordinal))
         {
             var id = api[prefix.Length..].ToLowerInvariant();
-            return _store.Revoke(id, device.Id)
+            var owner = await SenderUserAsync(device, req, ct).ConfigureAwait(false);
+            return _store.RevokeOwned(id, device.Id, owner)
                 ? await Send(client, req, 204, "No Content", null, null, ct).ConfigureAwait(false)
                 : await Json(client, req, 404, "Not Found", new { error = "not_found" }, ct).ConfigureAwait(false);
         }
@@ -544,6 +546,35 @@ internal sealed class ShareHandler : IRequestInterceptor
         var host = _publicHost() ?? NormalizeHost(req.Get("Host")) ?? string.Empty;
         _log.LogInformation("share {Id} created by device {Device}", rec.Id, device.Id);
         return await Json(client, req, 201, "Created", new { id = rec.Id, url = $"https://{host}/s/{secret}", expiresAt = rec.ExpiresAt }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Resolves the Jellyfin user behind the request token (null when absent or invalid) and backfills legacy ownerless shares of this device.</summary>
+    private async Task<string?> SenderUserAsync(DeviceRecord device, HttpHead req, CancellationToken ct)
+    {
+        var token = JellyfinToken(req);
+        if (token is null)
+        {
+            return null;
+        }
+
+        string? user;
+        try
+        {
+            user = await _auth.GetUserIdAsync(token, ct).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _log.LogWarning(e, "share owner lookup failed");
+            return null;
+        }
+
+        if (!string.IsNullOrEmpty(user))
+        {
+            _store.BackfillOwner(device.Id, user);
+            return user;
+        }
+
+        return null;
     }
 
     private static string? JellyfinToken(HttpHead req)

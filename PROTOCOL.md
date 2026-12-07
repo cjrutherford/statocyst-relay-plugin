@@ -86,8 +86,8 @@ A paired device can create a single-use link to one audio track. The recipient n
 **Sender API (device certificate, `X-Emby-Token` of the Jellyfin user).**
 
 - `POST /StatocystRelay/Shares` with `{"itemId":"<audio item id>","expiresInHours":1..720}` (default 168). Returns `201 {"id","url","expiresAt"}`. The `url` is `https://<id>.tunnel.<domain>/s/<token>` and is shown only once. Errors: 401 no token, 403 token invalid or user cannot access the item or sharing is off, 400 bad body, 429 over 20 shares per hour per device.
-- `GET /StatocystRelay/Shares` returns this device's shares: `[{"id","itemId","title","artist","createdAt","expiresAt","consumedAt","status":"active|played|expired"}]`.
-- `DELETE /StatocystRelay/Shares/{id}` revokes (204, or 404 if not this device's).
+- `GET /StatocystRelay/Shares` returns the shares owned by the Jellyfin user in `X-Emby-Token` (so they survive re-pairing a device); without a valid token it falls back to shares created by this device. Records written before owner tracking are matched by creating device until the owner is backfilled: `[{"id","itemId","title","artist","createdAt","expiresAt","consumedAt","status":"active|played|expired"}]`.
+- `DELETE /StatocystRelay/Shares/{id}` revokes (204, or 404 if not owned by this user, or by this device for ownerless legacy records).
 - Admin (Jellyfin admin token, via Jellyfin): `GET /StatocystRelay/Shares/All`, `DELETE /StatocystRelay/Shares/All/{id}`; `GET/POST /StatocystRelay/Sharing` toggles the feature.
 
 **Token.** 32 random bytes, base64url (43 chars). Only the SHA-256 of the token text is stored. Compare is constant time. Unknown, used, expired and revoked tokens all return the same 404.
