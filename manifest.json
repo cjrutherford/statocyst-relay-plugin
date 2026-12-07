@@ -1,0 +1,28 @@
+[
+  {
+    "guid": "b7c1a1f2-6d0e-4c4e-9a53-2f4f0c6f7a11",
+    "name": "Statocyst Relay",
+    "description": "Remote access and single-use song sharing for the Statocyst app.",
+    "overview": "Connects this server to the Statocyst Relay and serves single-use song share links.",
+    "owner": "statocyst",
+    "category": "General",
+    "versions": [
+      {
+        "version": "0.1.0.1",
+        "changelog": "Release v0.1.0",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/cjrutherford/statocyst-relay-plugin/releases/download/v0.1.0/statocyst-relay_0.1.0.1_jellyfin-12.zip",
+        "checksum": "B20E2DAF7AD64EE60C5226CD868923FC",
+        "timestamp": "2026-12-07T13:13:34Z"
+      },
+      {
+        "version": "0.1.0.0",
+        "changelog": "Release v0.1.0",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/cjrutherford/statocyst-relay-plugin/releases/download/v0.1.0/statocyst-relay_0.1.0.0_jellyfin-10.10.zip",
+        "checksum": "E1E9FB6D0D1160949C69455142A0A075",
+        "timestamp": "2026-12-07T13:13:34Z"
+      }
+    ]
+  }
+]
