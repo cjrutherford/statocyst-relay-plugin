@@ -19,6 +19,8 @@ public sealed class RelayServices
         Store.SetClientCa(Ca.CaCertDer);
         Devices = DeviceRegistry.Open(dir);
         Shares = ShareStore.Open(dir);
+        AccountLinks = Account.AccountLinkStore.Open(dir);
+        AccountJti = new JtiCache();
         Codes = new PairingCodeManager { RequireArming = true };
         PairingGate = new SemaphoreSlim(4, 4);
         OtHttp = new Lazy<HttpClient>(() => Connector.ConnectorApi.CreateClient(Plugin.Instance?.Configuration.ExtraTrustedRootsFile));
@@ -26,6 +28,12 @@ public sealed class RelayServices
         OtVerifier = new OtJwtVerifier(OtKeys);
         OtPairing = new OtPairingVerifier(OtVerifier, new JtiCache());
     }
+
+    /// <summary>Gets the Statocyst account links (sign in to Jellyfin with a Statocyst account).</summary>
+    public Account.AccountLinkStore AccountLinks { get; }
+
+    /// <summary>Gets the replay cache of the jellyfin assertions.</summary>
+    public JtiCache AccountJti { get; }
 
     /// <summary>Gets the HTTP client for Optimistic Tanuki (device flow and JWKS); created on first use. Never follows redirects.</summary>
     public Lazy<HttpClient> OtHttp { get; }

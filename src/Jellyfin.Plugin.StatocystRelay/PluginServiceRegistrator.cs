@@ -45,6 +45,22 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             var lifecycle = sp.GetRequiredService<ConnectorLifecycle>();
             return new Ot.OtSignIn(svc.OtHttp.Value, new Ot.PluginOtConfig(), svc.OtVerifier, lifecycle.ClaimAsync);
         });
+        serviceCollection.AddSingleton<Account.AccountService>(sp =>
+        {
+            var svc = sp.GetRequiredService<RelayServices>();
+            var verifier = new Account.JellyfinAssertionVerifier(
+                svc.OtVerifier,
+                svc.AccountJti,
+                () => new Ot.PluginOtConfig().Endpoints,
+                () => Account.JellyfinAssertionVerifier.NormalizeSid(applicationHost.SystemId.ToString()!));
+            return new Account.AccountService(
+                verifier,
+                svc.AccountLinks,
+                new Account.JellyfinAccountUsers(sp.GetRequiredService<MediaBrowser.Controller.Library.IUserManager>()),
+                new Account.JellyfinAccountSessions(sp.GetRequiredService<MediaBrowser.Controller.Session.ISessionManager>()),
+                Account.PluginAccountSettings.Get,
+                new Account.FixedWindowRateLimiter(20, TimeSpan.FromMinutes(1)));
+        });
         serviceCollection.AddHostedService<RelayHost>();
         serviceCollection.AddTransient<Microsoft.AspNetCore.Hosting.IStartupFilter, RelayTrustStartupFilter>();
     }

@@ -80,4 +80,10 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Gets or sets the linked account's email (display only).</summary>
     public string OtEmail { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets a value indicating whether Statocyst account sign-in (link and sign-in endpoints) is on.</summary>
+    public bool AllowAccountSignIn { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether administrator accounts may link and sign in with a Statocyst account.</summary>
+    public bool AllowAccountSignInForAdmins { get; set; }
 }
