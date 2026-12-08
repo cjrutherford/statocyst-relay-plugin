@@ -115,6 +115,23 @@
       <div id="NoShares" class="fieldDescription">No active share links.</div>
     </section>
 
+    <section id="RelayAccountSignIn" class="verticalSection" aria-labelledby="AccountTitle">
+      <h3 id="AccountTitle" class="sectionTitle">Sign in with Statocyst</h3>
+      <label class="checkboxContainer">
+        <input is="emby-checkbox" type="checkbox" id="AccountEnabled" aria-describedby="AccountHelp" />
+        <span>Allow Statocyst sign-in</span>
+      </label>
+      <div id="AccountHelp" class="fieldDescription">People can sign in to this server from the Statocyst app with their Statocyst account, without a password, once they have linked it from a device that is already signed in.</div>
+      <label class="checkboxContainer">
+        <input is="emby-checkbox" type="checkbox" id="AccountAdmins" aria-describedby="AccountAdminsHelp" />
+        <span>Allow it for administrator accounts</span>
+      </label>
+      <div id="AccountAdminsHelp" class="fieldDescription">Off by default. Administrators then keep using their password.</div>
+      <table style="width:100%;margin-top:1em"><thead><tr><th align="left" scope="col">Jellyfin user</th><th align="left" scope="col">Linked</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody id="AccountRows"></tbody></table>
+      <div id="NoAccounts" class="fieldDescription">No linked accounts.</div>
+    </section>
+
     <details id="RelayAdvanced" class="verticalSection" style="margin-top:2em">
       <summary>Advanced</summary>
       <form id="RelayAdvancedForm" style="margin-top:1em">
@@ -379,10 +396,38 @@
         postJson('StatocystRelay/SignIn/Settings', { oauthBase: $('#OtOauthBase').value, issuer: $('#OtIssuer').value, jwksUrl: $('#OtJwksUrl').value }).then(function () { m.textContent = 'Saved.'; }, function () { m.textContent = 'Must be https URLs.'; });
       });
 
+      function saveAccountSettings() {
+        postJson('StatocystRelay/Account/Settings', { enabled: $('#AccountEnabled').checked, allowAdmins: $('#AccountAdmins').checked }).then(refreshAccounts, refreshAccounts);
+      }
+      $('#AccountEnabled').addEventListener('change', saveAccountSettings);
+      $('#AccountAdmins').addEventListener('change', saveAccountSettings);
+      function refreshAccounts() {
+        ApiClient.getJSON(ApiClient.getUrl('StatocystRelay/Account/Settings')).then(function (c) {
+          c = camel(c); $('#AccountEnabled').checked = !!c.enabled; $('#AccountAdmins').checked = !!c.allowAdmins;
+        });
+        ApiClient.getJSON(ApiClient.getUrl('StatocystRelay/Account/Links')).then(function (list0) {
+          var list = camel(list0); var body = $('#AccountRows'); body.innerHTML = '';
+          show($('#NoAccounts'), !list.length);
+          list.forEach(function (l) {
+            var tr = document.createElement('tr');
+            [l.userName, new Date(l.linkedAt).toLocaleString()].forEach(function (t) { var td = document.createElement('td'); td.textContent = t; tr.appendChild(td); });
+            var td = document.createElement('td');
+            var b = document.createElement('button'); b.type = 'button'; b.className = 'raised'; b.textContent = 'Unlink';
+            b.setAttribute('aria-label', 'Unlink ' + l.userName);
+            b.addEventListener('click', function () {
+              if (!confirm('Unlink ' + l.userName + '? Sessions created by Statocyst sign-in end immediately.')) { return; }
+              ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('StatocystRelay/Account/Links/' + encodeURIComponent(l.id)) }).then(refreshAccounts, refreshAccounts);
+            });
+            td.appendChild(b); tr.appendChild(td); body.appendChild(tr);
+          });
+        });
+      }
+
       page.addEventListener('pageshow', function () {
         refreshStatus();
         refreshShares();
         refreshSignIn();
+        refreshAccounts();
         ApiClient.getPluginConfiguration(pluginId).then(function (c) {
           $('#ControlPlaneUrl').value = c.ControlPlaneUrl || '';
           $('#DashboardUrl').value = c.DashboardUrl || '';
