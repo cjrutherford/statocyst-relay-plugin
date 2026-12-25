@@ -2,7 +2,7 @@
 <html lang="en">
 <head><meta charset="utf-8"><title>Statocyst Relay</title></head>
 <body>
-<div id="StatocystRelayConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+<div id="StatocystRelayConfigPage" style="overflow-wrap:anywhere" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
   <div data-role="content"><div class="content-primary">
     <div class="verticalSection">
       <h2 class="sectionTitle">Statocyst Relay</h2>
@@ -31,8 +31,8 @@
       </div>
       <div id="SignInPending" hidden>
         <div class="fieldDescription">Confirm this code on statocyst.app</div>
-        <div id="SignInCode" style="font-size:2.2em;letter-spacing:.12em;font-family:monospace;margin:.2em 0" aria-label="Sign-in code"></div>
-        <a id="SignInOpen" is="emby-linkbutton" class="raised button-link" href="#" target="_blank" rel="noopener noreferrer">Open</a>
+        <div id="SignInCode" role="status" aria-atomic="true" style="font-size:clamp(1.25em,8vw,2.2em);letter-spacing:.12em;font-family:monospace;margin:.2em 0" aria-label="Sign-in code"></div>
+        <a id="SignInOpen" is="emby-linkbutton" class="raised button-link" href="#" target="_blank" rel="noopener noreferrer">Open sign-in page</a>
         <button is="emby-button" type="button" id="SignInCancel" class="raised"><span>Cancel</span></button>
       </div>
       <div id="SignInMsg" role="status" class="fieldDescription" style="margin-top:.5em"></div>
@@ -43,7 +43,7 @@
     <section id="PanelUnlinked" class="verticalSection" aria-labelledby="UnlinkedTitle" hidden>
       <h3 id="UnlinkedTitle" class="sectionTitle">Link this server to your Statocyst account</h3>
       <div class="fieldDescription">Your link code</div>
-      <div id="LinkCode" style="font-size:3em;letter-spacing:.12em;font-family:monospace;margin:.2em 0" aria-label="Link code">----&#8209;----</div>
+      <div id="LinkCode" style="font-size:clamp(1.25em,8vw,3em);letter-spacing:.12em;font-family:monospace;margin:.2em 0" aria-label="Link code">----&#8209;----</div>
       <div id="LinkExpiry" class="fieldDescription"></div>
       <button is="emby-button" type="button" id="NewLinkCodeButton" class="raised"><span>New link code</span></button>
       <div id="LinkCodeError" role="alert" style="color:#e55;margin-top:.5em" hidden></div>
@@ -64,14 +64,14 @@
     <!-- Linked and entitled -->
     <section id="PanelLinked" class="verticalSection" aria-labelledby="LinkedTitle" hidden>
       <h3 id="LinkedTitle" class="sectionTitle">Connection</h3>
-      <dl id="LinkedFacts" style="display:grid;grid-template-columns:max-content 1fr;gap:.4em 1.5em;margin:0">
+      <dl id="LinkedFacts" style="display:grid;grid-template-columns:minmax(0, 40%) minmax(0, 1fr);gap:.4em 1.5em;margin:0">
         <dt>Address</dt><dd id="FactHost" style="margin:0;font-family:monospace"></dd>
         <dt>Tunnel</dt><dd id="FactTunnel" style="margin:0"></dd>
         <dt>Account</dt><dd id="FactAccount" style="margin:0"></dd>
         <dt>Subscription</dt><dd id="FactUntil" style="margin:0"></dd>
         <dt>Transfer this month</dt>
         <dd style="margin:0"><span id="FactUsage"></span><br />
-          <progress id="UsageBar" value="0" max="100" style="width:16em" aria-label="Transfer used this month"></progress></dd>
+          <progress id="UsageBar" value="0" max="100" style="width:16em;max-width:100%" aria-label="Transfer used this month"></progress></dd>
       </dl>
     </section>
 
@@ -87,7 +87,7 @@
       <section class="verticalSection" aria-labelledby="PairTitle">
         <h3 id="PairTitle" class="sectionTitle">Pair a device</h3>
         <div class="fieldDescription">Enter this code in Statocyst. It works once and expires in 10 minutes.</div>
-        <div id="PairCode" style="font-size:2em;letter-spacing:.1em;font-family:monospace;margin:.4em 0" aria-label="Device pairing code">----------</div>
+        <div id="PairCode" style="font-size:clamp(1.25em,8vw,2em);letter-spacing:.1em;font-family:monospace;margin:.4em 0" aria-label="Device pairing code">----------</div>
         <div id="PairMeta" class="fieldDescription"></div>
         <button is="emby-button" type="button" id="NewCodeButton" class="raised"><span>New code</span></button>
       </section>
@@ -366,7 +366,7 @@
         postJson('StatocystRelay/SignIn/Poll').then(function (r0) {
           var r = camel(r0);
           if (r.status === 'pending') { schedulePoll(r.interval); return; }
-          if (r.status === 'linked') { signInMsg(''); signInView('linked', { email: r.email }); refreshStatus(); return; }
+          if (r.status === 'linked') { signInMsg('Account connected.'); signInView('linked', { email: r.email }); refreshStatus(); return; }
           signInView('idle');
           if (r.status !== 'none') { signInMsg(SIGNIN_ERR[r.status] || SIGNIN_ERR[r.error] || ('Sign-in failed (' + (r.error || r.status) + ').')); }
         }, function () { signInMsg('Could not check the sign-in.'); signInView('idle'); });
