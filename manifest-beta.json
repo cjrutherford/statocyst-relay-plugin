@@ -8,6 +8,22 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.2.0.105",
+        "changelog": "Release v0.2.0-beta.2",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/cjrutherford/statocyst-relay-plugin/releases/download/v0.2.0-beta.2/statocyst-relay_0.2.0.105_jellyfin-12.zip",
+        "checksum": "FF4BD00FE21B03861BB4ABED85AD561E",
+        "timestamp": "2026-12-25T17:09:21Z"
+      },
+      {
+        "version": "0.2.0.104",
+        "changelog": "Release v0.2.0-beta.2",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/cjrutherford/statocyst-relay-plugin/releases/download/v0.2.0-beta.2/statocyst-relay_0.2.0.104_jellyfin-10.10.zip",
+        "checksum": "E2593818BB0EC9FFA4120EADC4198A04",
+        "timestamp": "2026-12-25T17:09:21Z"
+      },
+      {
         "version": "0.2.0.103",
         "changelog": "Release v0.2.0-beta.1",
         "targetAbi": "12.0.0.0",
